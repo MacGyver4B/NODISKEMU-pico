@@ -221,9 +221,11 @@ void lcd_init(void) {
   modesafe_delay_ms(LCD_DELAY_MS_POWERON);
 
   /* A processor reset leaves the display powered and may interrupt a
-   * byte. Establish the HD44780 4-bit interface by instruction, retaining
-   * the repeated startup sequence for modules that miss an early nibble.
-   * The WS0010 synchronizer below then establishes its byte alignment.
+   * byte. The 8-bit/4-bit selection is run twice so a display that is
+   * out of step after the first pass is back in step after the second.
+   * This sequence has been tested on WS0010 OLEDs with the reset button.
+   * Do not add the WS0010 "five zero nibbles" resynchronisation here:
+   * with it, petSD+ OLEDs showed only a dot instead of text.
    */
   for (uint8_t pass = 0; pass < 2; pass++) {
     LCD_PORT_DATA &= 0xF0;
@@ -235,22 +237,6 @@ void lcd_init(void) {
     LCD_PORT_DATA &= 0xF2;     // select bus width: 4-bit
     lcd_pulse_e(); modesafe_delay_ms(LCD_DELAY_MS_LONG);
   }
-
-  /* WS0010 has a separate nibble synchronizer: five zero nibbles make
-   * the next transfer the LOW half of a command. HD44780 sees two NOPs
-   * and also waits for a low nibble. Complete 0x02 (return home) on both
-   * before sending full bytes. This keeps the same firmware usable with
-   * either controller, without a display-type setting or a readback pin.
-   * See WS0010 vB, "Repeated procedures for an 4-bit bus interface".
-   */
-  LCD_PORT_DATA &= 0xF0;
-  for (uint8_t nibble = 0; nibble < 5; nibble++) {
-    lcd_pulse_e();
-    modesafe_delay_ms(LCD_DELAY_MS_LONG);
-  }
-  LCD_PORT_DATA |= 0x02;
-  lcd_pulse_e();
-  modesafe_delay_ms(LCD_DELAY_MS_LONG);
 
   lcd_set_command_mode();
   lcd_write(0x28);             // 4 bit, 2 line, 5x7 dots
