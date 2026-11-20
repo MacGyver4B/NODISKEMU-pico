@@ -884,6 +884,28 @@ bool handle_buttons(void) {
 }
 
 
+/* SELECT in the file browser and the main menu:
+ * returns 0 if not pressed, 1 for a short press (acted on when released)
+ * and 2 if held down for MENU_LONG_PRESS_MS to leave the menu at once. */
+#define MENU_LONG_PRESS_MS 800
+#define SELECT_SHORT 1
+#define SELECT_LONG  2
+
+static uint8_t menu_select_pressed(void) {
+  if (!get_key_press(KEY_SEL))
+    return 0;
+
+  tick_t until = getticks() + MS_TO_TICKS(MENU_LONG_PRESS_MS);
+  while (get_key_state(KEY_SEL)) {
+    if (time_after(getticks(), until)) {
+      (void)get_key_press(KEY_ANY);   // forget presses made while holding
+      return SELECT_LONG;
+    }
+  }
+  return SELECT_SHORT;
+}
+
+
 int8_t menu_vertical(uint8_t min, uint8_t max) {
   uint8_t pos = min;
 
@@ -1506,7 +1528,14 @@ start:
           break;
         }
       }
-      if (get_key_press(KEY_SEL)) {
+      uint8_t sel = menu_select_pressed();
+      if (sel == SELECT_LONG) {
+        // Held SELECT: leave the menu straight away
+        lcd_cursor(false);
+        exit_menu = true;
+        goto cleanup;
+      }
+      if (sel) {
         action = true;
         break;
       }
@@ -1604,6 +1633,7 @@ bool menu(void) {
   uint8_t i;
   uint8_t old_bus;
   bool action;
+  bool long_exit = false;
 
   old_bus = active_bus;
   bus_sleep(true);
@@ -1658,12 +1688,18 @@ bool menu(void) {
           break;
         }
       }
-      if (get_key_press(KEY_SEL)) {
+      uint8_t sel = menu_select_pressed();
+      if (sel == SELECT_LONG) {
+        long_exit = true;       // held SELECT: leave the menu
+        break;
+      }
+      if (sel) {
         action = true;
         break;
       }
     }
     lcd_cursor(false);
+    if (long_exit) break;
     if (!action) continue;
     lcd_clear();
     if      (mp == 1) {
