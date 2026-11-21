@@ -781,6 +781,7 @@ bool menu_browse_files(void) {
   uint8_t my;
   uint32_t mp;
   bool action;
+  bool long_sel = false;     // SELECT was held: act on the line, then leave
   uint32_t stack_mp[MAX_LASTPOS];
   uint8_t stack_my[MAX_LASTPOS];
   uint8_t pos_stack;
@@ -898,13 +899,17 @@ start:
         }
       }
       uint8_t sel = menu_select_pressed();
-      if (sel == SELECT_LONG) {
-        // Held SELECT: leave the menu straight away
+      if (sel == SELECT_LONG && mp < DIRNAV_OFFSET) {
+        // Held SELECT on "Return to main menu" or "Change to parent dir":
+        // leave the menu straight away
         lcd_cursor(false);
         exit_menu = true;
         goto cleanup;
       }
       if (sel) {
+        // Held SELECT on a file, folder or image: select it as usual,
+        // then leave the menu instead of showing the folder or image
+        long_sel = (sel == SELECT_LONG);
         action = true;
         break;
       }
@@ -947,6 +952,10 @@ start:
       parse_doscommand();
       clear_command_buffer();
       if (current_error != ERROR_OK) goto cleanup;
+      if (long_sel) {
+        exit_menu = true;
+        goto cleanup;
+      }
       stack_mp[pos_stack]   = mp;
       stack_my[pos_stack++] = my;
       printf("pos_stack set to %d\r\n", pos_stack);
