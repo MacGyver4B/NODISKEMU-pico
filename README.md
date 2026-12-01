@@ -991,6 +991,29 @@ Real hard reset - this command causes a restart of the AVR processor
 X: Extended commands
 --------------------
 
+### V ###
+
+Validate a mounted disk image (D64/D41, D67, D71, D81, D80, D82; DNP not
+yet): the BAM is built anew from the directory, as a Commodore drive does,
+with these differences:
+
+- A bad link, a loop or a chain that runs into another file's blocks is
+  cut: the last good block gets the link 0/$FF and the block count of the
+  entry is corrected. The file that comes first in the directory keeps
+  shared blocks. A file without a block of its own stays in the directory
+  as DEL pointing to the header, as a hint.
+- A loop or a bad link in the directory itself ends the directory there.
+- An unclosed file (`*`) is closed if its chain is complete, every block
+  is allocated in the old BAM and no closed file has the same name (an
+  interrupted `@:` replace); otherwise it is deleted, as CBM DOS always
+  does.
+- Separator lines (pointing to 0/0 or to the header) and 1581 partitions
+  (a range of blocks) are kept.
+
+The concept, also for the steps still to come (REL repair, DNP, unclosed
+files on FAT), is shared with CIT (`cit --check`, `cit --repair`).
+
+
 ### XEnum ###
 
 Sets the "file extension mode". This setting controls if

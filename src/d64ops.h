@@ -57,6 +57,7 @@
 
 extern const fileops_t d64ops;
 
+void    d64_validate(path_t *path);
 void    d64_block_command(uint8_t part, uint8_t track, uint8_t sector, uint8_t doFree);
 uint8_t d64_mount(path_t *path, uint8_t *name);
 void    d64_unmount(uint8_t part);
