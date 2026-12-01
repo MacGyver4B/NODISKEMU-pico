@@ -3108,7 +3108,8 @@ static void d64_format(uint8_t part, uint8_t *name, uint8_t *id) {
 /* built anew from the directory; bad links, loops and cross-linked chains  */
 /* are cut (the link of the last good block becomes 0/$FF); an unclosed (*) */
 /* file is closed if its chain is complete and nothing else claims it,      */
-/* otherwise deleted. REL files: data and side sector chains are marked.    */
+/* otherwise deleted. REL files (step 2): one chain is rebuilt from the    */
+/* other; both broken: data USR, side sectors DEL, listed rest NAME.2 USR.  */
 
 #define V_CLOSE   0x10   /* unused bit of the type byte: * file to close */
 #define DIR_OFS_SIDE_TRACK  0x15
@@ -3263,6 +3264,595 @@ static uint8_t v_clear_bam(uint8_t part) {
   return 0;
 }
 
+/* ---- REL files (step 2, the rules of CIT --repair) ---------------------- */
+
+#define V_REBUILD 0x08   /* unused bit of a REL type byte: side sectors anew */
+#define V_SS_MAX  (126 * 6)
+
+static uint8_t v_rd(uint8_t part, uint8_t t, uint8_t s, uint8_t ofs, uint8_t *d, uint8_t len) {
+  return image_read(part, sector_offset(part, t, s) + ofs, d, len);
+}
+
+static uint8_t v_wr(uint8_t part, uint8_t t, uint8_t s, uint8_t ofs, uint8_t *d, uint8_t len) {
+  return image_write(part, sector_offset(part, t, s) + ofs, d, len, 0);
+}
+
+/* not usable: impossible, or already in the new BAM */
+static uint8_t v_taken(uint8_t part, uint8_t t, uint8_t s) {
+  return !v_valid(part, t, s) || is_free(part, t, s) <= 0;
+}
+
+/* walk of an index chain (super side sector first) with loop check (Brent) */
+typedef struct {
+  uint8_t  t, s, cpt, cps;
+  uint16_t power, steps, n;
+} v_walk_t;
+
+static void v_walk_start(v_walk_t *w, uint8_t t, uint8_t s) {
+  w->t = t; w->s = s;
+  w->cpt = 0; w->cps = 0;
+  w->power = 1; w->steps = 0; w->n = 0;
+}
+
+/* next block of the chain into w->t/s: 0 at the end, 1 ok, 2 broken */
+static uint8_t v_walk_next(uint8_t part, v_walk_t *w, uint8_t *link) {
+  if (w->n) {
+    w->t = link[0];
+    w->s = link[1];
+    if (w->t == 0)
+      return 0;
+  }
+  if (!v_valid(part, w->t, w->s) || (w->t == w->cpt && w->s == w->cps) ||
+      w->n > V_SS_MAX || v_rd(part, w->t, w->s, 0, link, 4))
+    return 2;
+  if (++w->steps == w->power) {
+    w->cpt = w->t; w->cps = w->s;
+    w->steps = 0;
+    w->power <<= 1;
+  }
+  w->n++;
+  return 1;
+}
+
+/* does the data chain run through unused blocks to its end? */
+static uint8_t v_probe(uint8_t part, uint8_t t, uint8_t s, uint16_t *n) {
+  v_walk_t w;
+  uint8_t  link[4], r;
+
+  v_walk_start(&w, t, s);
+  while ((r = v_walk_next(part, &w, link)) == 1)
+    if (is_free(part, w.t, w.s) <= 0)
+      return 0;
+  *n = w.n;
+  return r == 0;
+}
+
+/* first index block: 1 with a super side sector (its link in *first) */
+static uint8_t v_rel_super(uint8_t part, uint8_t *e, uint8_t *first) {
+  uint8_t b[3];
+
+  first[0] = e[DIR_OFS_SIDE_TRACK];
+  first[1] = e[DIR_OFS_SIDE_SECTOR];
+  if (!v_valid(part, first[0], first[1]) ||
+      v_rd(part, first[0], first[1], 0, b, 3) || b[2] != SUPER_SS_MARKER)
+    return 0;
+  first[0] = b[0];
+  first[1] = b[1];
+  return 1;
+}
+
+/**
+ * v_rel_index - check the side sectors of a REL entry against the new BAM
+ * @mode: 0  do they list exactly the data chain (CIT rel_check_index)?
+ *        1  are they sound on their own (CIT index_sane): the listed data
+ *           blocks possible, distinct and unused, all but the last side
+ *           sector full; *n = number of data blocks
+ * The index blocks themselves must be unused as well.
+ */
+static uint8_t v_rel_index(uint8_t part, uint8_t *e, uint8_t mode, uint16_t *n) {
+  v_walk_t w;
+  uint8_t  first[2], b[4], d[2], dt, ds, super, r, ok = 1;
+  uint16_t i = 0, cnt = 0, p;
+
+  super = v_rel_super(part, e, first);
+  if (super && v_taken(part, e[DIR_OFS_SIDE_TRACK], e[DIR_OFS_SIDE_SECTOR]))
+    return 0;
+  if (!super) {
+    first[0] = e[DIR_OFS_SIDE_TRACK];
+    first[1] = e[DIR_OFS_SIDE_SECTOR];
+  }
+  if (first[0] == 0)
+    return 0;                           /* no side sector */
+  dt = e[DIR_OFS_TRACK];
+  ds = e[DIR_OFS_SECTOR];
+
+  v_walk_start(&w, first[0], first[1]);
+  while (ok && (r = v_walk_next(part, &w, b)) == 1) {
+    if (is_free(part, w.t, w.s) <= 0 ||
+        b[3] != e[DIR_OFS_RECORD_LEN] || b[2] != i % 6) {
+      ok = 0;
+      break;
+    }
+    if (super && i % 6 == 0) {
+      if (v_rd(part, e[DIR_OFS_SIDE_TRACK], e[DIR_OFS_SIDE_SECTOR],
+               SUPER_OFS_GROUPS + 2 * (i / 6), d, 2) ||
+          d[0] != w.t || d[1] != w.s) {
+        ok = 0;
+        break;
+      }
+    }
+    uint8_t last = b[0] ? 255 : b[1];
+    for (p = SS_OFS_DATA; p + 1 <= last; p += 2) {
+      if (v_rd(part, w.t, w.s, p, d, 2)) {
+        ok = 0;
+        break;
+      }
+      if (mode == 0) {
+        if (d[0] != dt || d[1] != ds || !v_valid(part, dt, ds) ||
+            v_rd(part, dt, ds, 0, d, 2)) {
+          ok = 0;
+          break;
+        }
+        dt = d[0];
+        ds = d[1];
+      } else {
+        if (v_taken(part, d[0], d[1])) {
+          ok = 0;
+          break;
+        }
+        allocate_sector(part, d[0], d[1]);  /* distinct: freed below */
+        cnt++;
+      }
+    }
+    if (ok && mode && b[0] && cnt != (i + 1) * SS_DATA_ENTRIES)
+      ok = 0;
+    i++;
+  }
+  if (r == 2)
+    ok = 0;
+  if (mode == 0 && dt != 0)
+    ok = 0;
+
+  if (mode) {
+    /* free the data blocks marked for the test again */
+    uint16_t left = cnt;
+    v_walk_start(&w, first[0], first[1]);
+    while (left && v_walk_next(part, &w, b) == 1) {
+      uint8_t last = b[0] ? 255 : b[1];
+      for (p = SS_OFS_DATA; left && p + 1 <= last; p += 2) {
+        v_rd(part, w.t, w.s, p, d, 2);
+        free_sector(part, d[0], d[1]);
+        left--;
+      }
+    }
+    *n = cnt;
+    ok = ok && cnt > 0;
+  }
+  return ok;
+}
+
+/* allocate the index blocks (super side sector and side sectors) */
+static uint16_t v_rel_mark_index(uint8_t part, uint8_t *e) {
+  v_walk_t w;
+  uint8_t  b[4];
+  uint16_t n = 0;
+
+  v_walk_start(&w, e[DIR_OFS_SIDE_TRACK], e[DIR_OFS_SIDE_SECTOR]);
+  while (v_walk_next(part, &w, b) == 1 && is_free(part, w.t, w.s) > 0) {
+    allocate_sector(part, w.t, w.s);
+    n++;
+  }
+  return n;
+}
+
+/* end a chain at this block if it does not end yet (CIT: d[0] != 0) */
+static void v_end(uint8_t part, uint8_t t, uint8_t s) {
+  uint8_t link[2];
+
+  if (!v_rd(part, t, s, 0, link, 2) && link[0])
+    v_cut(part, t, s);
+}
+
+/* the data blocks the side sectors list (after a super side sector), as
+   CIT index_data: per side sector up to its last byte or a 0 track.
+   With @relink the unused ones are allocated and linked in this order;
+   returns their number, the first in first[]. */
+static uint16_t v_rel_listed(uint8_t part, uint8_t *e, uint8_t *first) {
+  v_walk_t w;
+  uint8_t  start[2], b[4], d[2], pt = 0, ps = 0;
+  uint16_t n = 0, p;
+
+  if (!v_rel_super(part, e, start)) {
+    start[0] = e[DIR_OFS_SIDE_TRACK];
+    start[1] = e[DIR_OFS_SIDE_SECTOR];
+  }
+  v_walk_start(&w, start[0], start[1]);
+  while (v_walk_next(part, &w, b) == 1) {
+    uint8_t last = b[0] ? 255 : b[1];
+    for (p = SS_OFS_DATA; p + 1 <= last; p += 2) {
+      if (v_rd(part, w.t, w.s, p, d, 2) || d[0] == 0)
+        break;
+      if (v_taken(part, d[0], d[1]))
+        continue;
+      allocate_sector(part, d[0], d[1]);
+      if (n)
+        v_wr(part, pt, ps, 0, d, 2);
+      else {
+        first[0] = d[0];
+        first[1] = d[1];
+      }
+      pt = d[0];
+      ps = d[1];
+      n++;
+    }
+  }
+  if (n)
+    v_end(part, pt, ps);
+  return n;
+}
+
+/* is the index chain walkable (valid links, no loop, a side sector)? */
+static uint8_t v_rel_walkable(uint8_t part, uint8_t *e) {
+  v_walk_t w;
+  uint8_t  b[4], r, first[2], n = 0;
+
+  uint8_t super = v_rel_super(part, e, first);
+  v_walk_start(&w, e[DIR_OFS_SIDE_TRACK], e[DIR_OFS_SIDE_SECTOR]);
+  while ((r = v_walk_next(part, &w, b)) == 1)
+    n = 1;
+  return r == 0 && n && w.n > super;
+}
+
+static uint8_t v_name_exists(path_t *path, uint8_t *name) {
+  dh_t dh;
+
+  d64_opendir(&dh, path);
+  while (nextdirentry(&dh) == 0)
+    if (ops_scratch[DIR_OFS_FILE_TYPE] &&
+        !memcmp(ops_scratch + DIR_OFS_FILE_NAME, name, CBM_NAME_LENGTH))
+      return 1;
+  return 0;
+}
+
+/* a new closed entry in the first free slot (CIT add_entry): a new
+   directory block, the first free one on the directory track, if needed */
+static void v_add_entry(path_t *path, uint8_t *name, uint8_t type,
+                        uint8_t t, uint8_t s, uint16_t blocks) {
+  uint8_t part = path->part;
+  uint8_t dirtrack = get_param(part, DIR_TRACK);
+  uint8_t buf[32], ns;
+  dh_t    dh;
+  struct d64dh pos, last;
+
+  d64_opendir(&dh, path);
+  last = dh.dir.d64;
+  while (nextdirentry(&dh) == 0) {
+    last = dh.dir.d64;
+    if (ops_scratch[DIR_OFS_FILE_TYPE] == 0) {
+      pos = dh.dir.d64;
+      pos.entry--;
+      memcpy(buf, ops_scratch, 2);            /* the block link of entry 0 */
+      goto found;
+    }
+  }
+  for (ns = 0; ns < sectors_per_track(part, dirtrack); ns++)
+    if (is_free(part, dirtrack, ns) > 0)
+      break;
+  if (ns == sectors_per_track(part, dirtrack))
+    return;                                   /* no room */
+  allocate_sector(part, dirtrack, ns);
+  rel_clear_sector(part, dirtrack, ns);
+  buf[0] = dirtrack;
+  buf[1] = ns;
+  v_wr(part, last.track, last.sector, 0, buf, 2);
+  buf[0] = 0;
+  buf[1] = 0xff;
+  pos.track  = dirtrack;
+  pos.sector = ns;
+  pos.entry  = 0;
+
+ found:
+  memset(buf + 2, 0, 30);
+  buf[DIR_OFS_FILE_TYPE] = FLAG_SPLAT | type;
+  buf[DIR_OFS_TRACK]  = t;
+  buf[DIR_OFS_SECTOR] = s;
+  memcpy(buf + DIR_OFS_FILE_NAME, name, CBM_NAME_LENGTH);
+  buf[DIR_OFS_SIZE_LOW] = blocks & 0xff;
+  buf[DIR_OFS_SIZE_HI]  = blocks >> 8;
+  write_entry(part, &pos, buf, 0);
+}
+
+/**
+ * v_rel - a closed REL entry in pass 2 (entry is changed, written by the
+ * caller; *count is its new block count)
+ */
+static void v_rel(path_t *path, uint8_t *e, uint16_t *count) {
+  uint8_t  part = path->part;
+  uint8_t  t = e[DIR_OFS_TRACK], s = e[DIR_OFS_SECTOR];
+  uint8_t  first[2], name[CBM_NAME_LENGTH], walkable;
+  uint16_t n, nidx;
+
+  if (v_probe(part, t, s, &n)) {
+    if (v_rel_index(part, e, 0, &nidx)) {
+      v_chain(part, t, s, count, V_MARK);           /* all sound */
+      *count += v_rel_mark_index(part, e);
+    } else {
+      v_chain(part, t, s, count, V_MARK);           /* side sectors anew */
+      e[DIR_OFS_FILE_TYPE] |= V_REBUILD;
+    }
+    return;
+  }
+
+  if (v_rel_index(part, e, 1, &n)) {
+    /* the side sectors link the data chain anew */
+    v_rel_listed(part, e, first);
+    e[DIR_OFS_TRACK]  = first[0];
+    e[DIR_OFS_SECTOR] = first[1];
+    *count = n + v_rel_mark_index(part, e);
+    return;
+  }
+
+  /* both broken: the data as USR, the side sectors as DEL of the same
+     name, the data blocks they still list as USR NAME.2 */
+  walkable = v_rel_walkable(part, e);
+  memcpy(name, e + DIR_OFS_FILE_NAME, CBM_NAME_LENGTH);
+  if (v_chain(part, t, s, count, V_MARK) == V_BAD) {
+    e[DIR_OFS_FILE_TYPE] = FLAG_SPLAT | TYPE_DEL;
+    e[DIR_OFS_TRACK]  = get_param(part, DIR_TRACK);
+    e[DIR_OFS_SECTOR] = 0;
+    *count = 0;
+  } else
+    e[DIR_OFS_FILE_TYPE] = (e[DIR_OFS_FILE_TYPE] & 0xf8) | TYPE_USR;
+  t = e[DIR_OFS_SIDE_TRACK];
+  s = e[DIR_OFS_SIDE_SECTOR];
+  e[DIR_OFS_SIDE_TRACK]  = 0;
+  e[DIR_OFS_SIDE_SECTOR] = 0;
+
+  /* the side sectors: taken without cutting yet, the listing needs them */
+  {
+    v_walk_t w;
+    uint8_t  b[4], lt = 0, ls = 0, cut = 0;
+    uint16_t idx = 0;
+
+    if (v_valid(part, t, s) && is_free(part, t, s) > 0) {
+      v_walk_start(&w, t, s);
+      while (1) {
+        uint8_t r = v_walk_next(part, &w, b);
+        if (r == 0)
+          break;
+        if (r == 2 || is_free(part, w.t, w.s) <= 0) {
+          cut = 1;
+          break;
+        }
+        allocate_sector(part, w.t, w.s);
+        lt = w.t;
+        ls = w.s;
+        idx++;
+      }
+    }
+    uint8_t ename[CBM_NAME_LENGTH];
+    memcpy(ename, name, CBM_NAME_LENGTH);
+    /* NAME.2 from the original side sectors */
+    if (walkable) {
+      uint8_t save[2] = { e[DIR_OFS_SIDE_TRACK], e[DIR_OFS_SIDE_SECTOR] };
+      e[DIR_OFS_SIDE_TRACK]  = t;
+      e[DIR_OFS_SIDE_SECTOR] = s;
+      n = v_rel_listed(part, e, first);
+      e[DIR_OFS_SIDE_TRACK]  = save[0];
+      e[DIR_OFS_SIDE_SECTOR] = save[1];
+    } else
+      n = 0;
+    if (cut && lt)
+      v_cut(part, lt, ls);
+    if (idx)
+      v_add_entry(path, ename, TYPE_DEL, t, s, idx);
+    if (n) {
+      uint8_t k = 2, len, nn[CBM_NAME_LENGTH];
+      do {
+        len = 0;
+        while (len < CBM_NAME_LENGTH && name[len] != 0xa0)
+          len++;
+        uint8_t ls2 = (k < 10) ? 2 : 3;
+        if (len + ls2 > CBM_NAME_LENGTH)
+          len = CBM_NAME_LENGTH - ls2;
+        memset(nn, 0xa0, CBM_NAME_LENGTH);
+        memcpy(nn, name, len);
+        nn[len] = '.';
+        if (k >= 10)
+          nn[len + 1] = '0' + k / 10;
+        nn[len + ls2 - 1] = '0' + k % 10;
+        k++;
+      } while (v_name_exists(path, nn));
+      v_add_entry(path, nn, TYPE_USR, first[0], first[1], n);
+    }
+  }
+}
+
+/* the first unused block for new side sectors (CIT free_block): from
+   track 1 on, not on the directory track */
+static uint8_t v_free_block(uint8_t part, uint8_t *t, uint8_t *s) {
+  uint8_t tt, ss, dirtrack = get_param(part, DIR_TRACK);
+
+  for (tt = 1; tt <= get_param(part, LAST_TRACK); tt++) {
+    if (tt == dirtrack)
+      continue;
+    for (ss = 0; ss < sectors_per_track(part, tt); ss++)
+      if (is_free(part, tt, ss) > 0) {
+        *t = tt;
+        *s = ss;
+        return 1;
+      }
+  }
+  return 0;
+}
+
+/* pass 3: side sectors built anew from the data chain (CIT
+   rel_rebuild_index), the old index blocks first where still unused */
+static void v_rel_rebuild(uint8_t part, uint8_t *e) {
+  v_walk_t ow, dw;
+  uint8_t  ob[4], db[4], b[4], grp[12], nextg[2], sss[2] = {0, 0}, ss0[2], d[2];
+  uint8_t  super = rel_super_type(part);
+  uint16_t n = 0, nss, nold = 0, j, used = 0;
+  uint8_t  k, cnt;
+
+  /* data blocks */
+  v_walk_start(&dw, e[DIR_OFS_TRACK], e[DIR_OFS_SECTOR]);
+  while (v_walk_next(part, &dw, db) == 1)
+    n++;
+  nss = (n + SS_DATA_ENTRIES - 1) / SS_DATA_ENTRIES;
+  if (nss == 0)
+    nss = 1;
+
+  /* old index blocks still unused: reserved in chain order */
+  v_walk_start(&ow, e[DIR_OFS_SIDE_TRACK], e[DIR_OFS_SIDE_SECTOR]);
+  while (v_walk_next(part, &ow, ob) == 1 && is_free(part, ow.t, ow.s) > 0) {
+    allocate_sector(part, ow.t, ow.s);
+    nold++;
+  }
+  /* taken from the start in order (each link read before the block is
+     overwritten), the rest freed at the end */
+  v_walk_start(&ow, e[DIR_OFS_SIDE_TRACK], e[DIR_OFS_SIDE_SECTOR]);
+
+#define V_NEXT_BLOCK(dst) do {                                        \
+    if (used < nold && v_walk_next(part, &ow, ob) == 1) {             \
+      (dst)[0] = ow.t; (dst)[1] = ow.s; used++;                       \
+    } else if (v_free_block(part, &(dst)[0], &(dst)[1])) {            \
+      allocate_sector(part, (dst)[0], (dst)[1]);                      \
+    } else                                                            \
+      return;                           /* disk full: not rebuilt */  \
+  } while (0)
+
+  if (super) {
+    V_NEXT_BLOCK(sss);
+    rel_clear_sector(part, sss[0], sss[1]);
+  }
+  V_NEXT_BLOCK(nextg);
+  ss0[0] = nextg[0];
+  ss0[1] = nextg[1];
+
+  v_walk_start(&dw, e[DIR_OFS_TRACK], e[DIR_OFS_SECTOR]);
+  for (j = 0; j < nss; j += 6) {
+    cnt = (nss - j < 6) ? nss - j : 6;
+
+    /* the blocks of this group, then the first of the next one */
+    grp[0] = nextg[0];
+    grp[1] = nextg[1];
+    for (k = 1; k < cnt; k++)
+      V_NEXT_BLOCK(grp + 2 * k);
+    memset(grp + 2 * cnt, 0, 12 - 2 * cnt);
+    if (j + cnt < nss)
+      V_NEXT_BLOCK(nextg);
+    if (super)
+      v_wr(part, sss[0], sss[1], SUPER_OFS_GROUPS + 2 * (j / 6), grp, 2);
+
+    for (k = 0; k < cnt; k++) {
+      uint16_t first = (j + k) * SS_DATA_ENTRIES;
+      uint8_t  m = (n - first > SS_DATA_ENTRIES) ? SS_DATA_ENTRIES : n - first;
+      uint8_t  ct = grp[2 * k], cs = grp[2 * k + 1];
+
+      rel_clear_sector(part, ct, cs);
+      for (uint8_t q = 0; q < m; q++) {
+        v_walk_next(part, &dw, db);
+        d[0] = dw.t;
+        d[1] = dw.s;
+        v_wr(part, ct, cs, SS_OFS_DATA + 2 * q, d, 2);
+      }
+      if (k + 1 < cnt) {
+        b[0] = grp[2 * k + 2];
+        b[1] = grp[2 * k + 3];
+      } else if (j + cnt < nss) {
+        b[0] = nextg[0];
+        b[1] = nextg[1];
+      } else {
+        b[0] = 0;
+        b[1] = SS_OFS_DATA + 2 * m - 1;
+      }
+      b[2] = k;
+      b[3] = e[DIR_OFS_RECORD_LEN];
+      v_wr(part, ct, cs, 0, b, 4);
+      v_wr(part, ct, cs, SS_OFS_LIST, grp, 12);
+    }
+  }
+  if (super) {
+    b[0] = ss0[0];
+    b[1] = ss0[1];
+    b[2] = SUPER_SS_MARKER;
+    v_wr(part, sss[0], sss[1], 0, b, 3);
+    e[DIR_OFS_SIDE_TRACK]  = sss[0];
+    e[DIR_OFS_SIDE_SECTOR] = sss[1];
+  } else {
+    e[DIR_OFS_SIDE_TRACK]  = ss0[0];
+    e[DIR_OFS_SIDE_SECTOR] = ss0[1];
+  }
+
+  /* old index blocks not used again */
+  while (used < nold && v_walk_next(part, &ow, ob) == 1) {
+    free_sector(part, ow.t, ow.s);
+    used++;
+  }
+
+  n += nss + super;
+  e[DIR_OFS_SIZE_LOW] = n & 0xff;
+  e[DIR_OFS_SIZE_HI]  = n >> 8;
+#undef V_NEXT_BLOCK
+}
+
+/* DOS 2.7 (D80/D82): its VALIDATE stops with 65 NO BLOCK at a block marked
+   twice, so a closed entry without a file must not point into the header
+   chain as on the other drives: it gets a block of its own, the free one
+   nearest to the directory track, shown as 1 block (as CIT --repair) */
+static void v_dos27_blocks(path_t *path) {
+  uint8_t part = path->part;
+  uint8_t dirtrack = get_param(part, DIR_TRACK);
+  uint8_t last = get_param(part, LAST_TRACK);
+  uint8_t entry[32], hdr[2] = { 0, 2 };
+  uint8_t d, side, tt, ss, nt;
+  dh_t    dh;
+
+  if ((partition[part].imagetype & D64_TYPE_MASK) != D64_TYPE_D80 &&
+      (partition[part].imagetype & D64_TYPE_MASK) != D64_TYPE_D82)
+    return;
+
+  d64_opendir(&dh, path);
+  while (nextdirentry(&dh) == 0) {
+    uint8_t type = ops_scratch[DIR_OFS_FILE_TYPE];
+    uint8_t et = ops_scratch[DIR_OFS_TRACK], es = ops_scratch[DIR_OFS_SECTOR];
+    uint8_t into_system = et && (et == dirtrack ||
+                          (et == D80_BAM_TRACK && es % D80_BAM_INTERLEAVE == 0 &&
+                           (es / D80_BAM_INTERLEAVE) * 50 < last));
+
+    if (!(type & FLAG_SPLAT) ||
+        !(et == 0 || ((type & TYPE_MASK) == TYPE_DEL && into_system)))
+      continue;
+
+    struct d64dh pos = dh.dir.d64;
+    pos.entry--;
+    memcpy(entry, ops_scratch, 32);
+    nt = 0;
+    for (d = 1; d < last && !nt; d++)
+      for (side = 0; side < 2 && !nt; side++) {
+        tt = side ? dirtrack + d : dirtrack - d;
+        if (tt < 1 || tt > last)
+          continue;
+        for (ss = 0; ss < sectors_per_track(part, tt); ss++)
+          if (is_free(part, tt, ss) > 0) {
+            nt = tt;
+            break;
+          }
+      }
+    if (!nt)
+      return;                           /* no room */
+    rel_clear_sector(part, nt, ss);
+    v_wr(part, nt, ss, 0, hdr, 2);      /* one data byte, as cit -L */
+    allocate_sector(part, nt, ss);
+    entry[DIR_OFS_TRACK]  = nt;
+    entry[DIR_OFS_SECTOR] = ss;
+    if (!entry[DIR_OFS_SIZE_LOW] && !entry[DIR_OFS_SIZE_HI])
+      entry[DIR_OFS_SIZE_LOW] = 1;
+    write_entry(part, &pos, entry, 0);
+  }
+}
+
 void d64_validate(path_t *path) {
   uint8_t  part = path->part;
   uint8_t  entry[32];
@@ -3362,6 +3952,16 @@ void d64_validate(path_t *path) {
         is_free(part, entry[DIR_OFS_TRACK], entry[DIR_OFS_SECTOR]) <= 0)
       continue;
 
+    /* closed REL files: side sectors and data chain repair each other */
+    if ((type & TYPE_MASK) == TYPE_REL && (type & FLAG_SPLAT)) {
+      v_rel(path, entry, &count);
+      entry[DIR_OFS_SIZE_LOW] = count & 0xff;
+      entry[DIR_OFS_SIZE_HI]  = count >> 8;
+      if (write_entry(part, &pos, entry, 0))
+        return;
+      continue;
+    }
+
     res = v_chain(part, entry[DIR_OFS_TRACK], entry[DIR_OFS_SECTOR], &count, V_MARK);
     if ((type & TYPE_MASK) == TYPE_REL && res != V_BAD) {
       uint16_t sscount;
@@ -3395,6 +3995,25 @@ void d64_validate(path_t *path) {
     if (write_entry(part, &pos, entry, 0))
       return;
   }
+
+  /* Pass 3: side sectors of REL files with a sound data chain, built anew
+     now that every other block is known */
+  d64_opendir(&dh, path);
+  while (nextdirentry(&dh) == 0) {
+    type = ops_scratch[DIR_OFS_FILE_TYPE];
+    if ((type & TYPE_MASK) != TYPE_REL || !(type & V_REBUILD))
+      continue;
+    struct d64dh pos = dh.dir.d64;
+    pos.entry--;
+    memcpy(entry, ops_scratch, 32);
+    entry[DIR_OFS_FILE_TYPE] = type & (uint8_t)~V_REBUILD;
+    v_rel_rebuild(part, entry);
+    if (write_entry(part, &pos, entry, 0))
+      return;
+  }
+
+  /* Pass 4: DOS 2.7 entries without a file get a block of their own */
+  v_dos27_blocks(path);
 
   if (current_error == ERROR_OK || current_error == ERROR_ILLEGAL_TS)
     set_error(ERROR_OK);
