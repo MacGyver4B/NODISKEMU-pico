@@ -1066,7 +1066,7 @@ static int8_t dir_walk_step(dh_t *dh, uint8_t track, uint8_t sector) {
   return 0;
 
  loop:
-  set_error_ts(ERROR_ILLEGAL_TS_LINK, track, sector);
+  set_error_ts(ERROR_ILLEGAL_TS, track, sector);
   return 2;
 }
 
@@ -1086,7 +1086,7 @@ static int8_t nextdirentry(dh_t *dh) {
     int8_t res;
 
     /* Read link pointer */
-    if (checked_read(dh->part, dh->dir.d64.track, dh->dir.d64.sector, ops_scratch, 2, ERROR_ILLEGAL_TS_LINK))
+    if (checked_read(dh->part, dh->dir.d64.track, dh->dir.d64.sector, ops_scratch, 2, ERROR_ILLEGAL_TS))
       return 1;
 
     /* Final directory sector, or a link back into the directory? */
@@ -1101,7 +1101,7 @@ static int8_t nextdirentry(dh_t *dh) {
 
   if (dh->dir.d64.track < 1 || dh->dir.d64.track > get_param(dh->part, LAST_TRACK) ||
       dh->dir.d64.sector >= sectors_per_track(dh->part, dh->dir.d64.track)) {
-    set_error_ts(ERROR_ILLEGAL_TS_LINK,dh->dir.d64.track,dh->dir.d64.sector);
+    set_error_ts(ERROR_ILLEGAL_TS,dh->dir.d64.track,dh->dir.d64.sector);
     return 1;
   }
 
@@ -1212,7 +1212,7 @@ static uint8_t d64_read(buffer_t *buf) {
   buf->pvt.d64.track  = buf->data[0];
   buf->pvt.d64.sector = buf->data[1];
 
-  if (checked_read(buf->pvt.d64.part, buf->data[0], buf->data[1], buf->data, 256, ERROR_ILLEGAL_TS_LINK)) {
+  if (checked_read(buf->pvt.d64.part, buf->data[0], buf->data[1], buf->data, 256, ERROR_ILLEGAL_TS)) {
     free_buffer(buf);
     return 1;
   }
@@ -1756,7 +1756,7 @@ static uint8_t rel_io(uint8_t part, uint8_t t, uint8_t s, uint8_t ofs,
                       uint8_t *data, uint8_t len, uint8_t write) {
   if (t < 1 || t > get_param(part, LAST_TRACK) ||
       s >= sectors_per_track(part, t)) {
-    set_error_ts(ERROR_ILLEGAL_TS_LINK, t, s);
+    set_error_ts(ERROR_ILLEGAL_TS, t, s);
     return 1;
   }
 
@@ -2169,7 +2169,7 @@ static uint8_t rel_scan(buffer_t *buf) {
 
  bad:
   if (current_error == ERROR_OK)
-    set_error(ERROR_ILLEGAL_TS_LINK);
+    set_error(ERROR_ILLEGAL_TS);
   return 1;
 }
 
@@ -2334,7 +2334,7 @@ static uint8_t d64_delete(path_t *path, cbmdirent_t *dent) {
 
     linkbuf[0] = ops_scratch[DIR_OFS_SIDE_TRACK];
     linkbuf[1] = ops_scratch[DIR_OFS_SIDE_SECTOR];
-    if (checked_read(path->part, linkbuf[0], linkbuf[1], ssbuf, 3, ERROR_ILLEGAL_TS_LINK))
+    if (checked_read(path->part, linkbuf[0], linkbuf[1], ssbuf, 3, ERROR_ILLEGAL_TS))
       return 255;
     if (ssbuf[2] == SUPER_SS_MARKER) {
       free_sector(path->part, linkbuf[0], linkbuf[1]);
@@ -2344,7 +2344,7 @@ static uint8_t d64_delete(path_t *path, cbmdirent_t *dent) {
     do {
       free_sector(path->part, linkbuf[0], linkbuf[1]);
 
-      if (checked_read(path->part, linkbuf[0], linkbuf[1], linkbuf, 2, ERROR_ILLEGAL_TS_LINK))
+      if (checked_read(path->part, linkbuf[0], linkbuf[1], linkbuf, 2, ERROR_ILLEGAL_TS))
         return 255;
     } while (linkbuf[0]);
   }
@@ -2356,7 +2356,7 @@ static uint8_t d64_delete(path_t *path, cbmdirent_t *dent) {
   do {
     free_sector(path->part, linkbuf[0], linkbuf[1]);
 
-    if (checked_read(path->part, linkbuf[0], linkbuf[1], linkbuf, 2, ERROR_ILLEGAL_TS_LINK))
+    if (checked_read(path->part, linkbuf[0], linkbuf[1], linkbuf, 2, ERROR_ILLEGAL_TS))
       return 255;
   } while (linkbuf[0]);
 
@@ -2387,13 +2387,13 @@ static void bam_cache_sync(uint8_t part, uint8_t track, uint8_t sector, buffer_t
 
 static void d64_read_sector(buffer_t *buf, uint8_t part, uint8_t track, uint8_t sector) {
   bam_cache_sync(part, track, sector, NULL);
-  checked_read(part, track, sector, buf->data, 256, ERROR_ILLEGAL_TS_COMMAND);
+  checked_read(part, track, sector, buf->data, 256, ERROR_ILLEGAL_TS);
 }
 
 static void d64_write_sector(buffer_t *buf, uint8_t part, uint8_t track, uint8_t sector) {
   if (track < 1 || track > get_param(part, LAST_TRACK) ||
       sector >= sectors_per_track(part, track)) {
-    set_error_ts(ERROR_ILLEGAL_TS_COMMAND,track,sector);
+    set_error_ts(ERROR_ILLEGAL_TS,track,sector);
   } else {
     image_write(part, sector_offset(part,track,sector), buf->data, 256, 1);
     bam_cache_sync(part, track, sector, buf);

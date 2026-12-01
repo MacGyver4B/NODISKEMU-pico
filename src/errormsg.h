@@ -73,8 +73,11 @@ uint8_t set_ok_message(buffer_t *buf);
 #define ERROR_FILE_EXISTS        63
 #define ERROR_FILE_TYPE_MISMATCH 64
 #define ERROR_NO_BLOCK           65
-#define ERROR_ILLEGAL_TS_COMMAND 66
-#define ERROR_ILLEGAL_TS_LINK    67
+/* CBM DOS (all versions) reports every impossible track or sector with 66, */
+/* the block commands as well as a bad link in a chain (TSCHK, BADTS). 67   */
+/* is an internal error of the DOS (SYSTS) and is not used here.            */
+#define ERROR_ILLEGAL_TS         66
+#define ERROR_ILLEGAL_SYSTEM_TS  67
 #define ERROR_NO_CHANNEL         70
 #define ERROR_DIR_ERROR          71
 #define ERROR_DISK_FULL          72

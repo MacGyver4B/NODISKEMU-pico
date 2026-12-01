@@ -24,7 +24,7 @@ typedef struct { uint8_t part; union { struct d64dh d64; } dir; } dh_t;
 typedef struct { uint8_t part; struct { struct { uint8_t track, sector; } dxx; } dir; } path_t;
 struct { uint8_t imagetype; } partition[1];
 enum { LAST_TRACK, DIR_TRACK };
-#define ERROR_ILLEGAL_TS_LINK 67
+#define ERROR_ILLEGAL_TS 66
 static uint8_t img[200][40][256];   /* [track][sector] */
 static uint8_t last_track, spt;
 static uint8_t ops_scratch[256];
@@ -74,14 +74,14 @@ int main(void) {
   img[18][7][0] = 18; img[18][7][1] = 0;              /* link to the BAM */
   n = walk(18, 1, &res); check("D64 link to 18/0 ends the directory", n, res, 24, -1, 0, 0, 0);
   img[18][7][0] = 18; img[18][7][1] = 4;              /* loop back */
-  n = walk(18, 1, &res); check("D64 18/7 -> 18/4 loop", n, res, 24, 2, 67, 18, 4);
+  n = walk(18, 1, &res); check("D64 18/7 -> 18/4 loop", n, res, 24, 2, 66, 18, 4);
   img[18][7][0] = 18; img[18][7][1] = 7;              /* self loop */
-  n = walk(18, 1, &res); check("D64 18/7 -> 18/7 self loop", n, res, 24, 2, 67, 18, 7);
+  n = walk(18, 1, &res); check("D64 18/7 -> 18/7 self loop", n, res, 24, 2, 66, 18, 7);
   /* dir leaving track 18 (some tools do), then looping there */
   { int c[] = {18,1, 18,4, 19,0, 19,3}; chain(D64_TYPE_D41, c, 4); }
   n = walk(18, 1, &res); check("D64 dir continues on 19/0 and 19/3", n, res, 32, -1, 0, 0, 0);
   img[19][3][0] = 19; img[19][3][1] = 0;
-  n = walk(18, 1, &res); check("D64 loop 19/3 -> 19/0 off the dir track (Brent)", n, res, 40, 2, 67, 19, 3);
+  n = walk(18, 1, &res); check("D64 loop 19/3 -> 19/0 off the dir track (Brent)", n, res, 40, 2, 66, 19, 3);
   /* D80: 39/1 39/4 ... all 29 sectors except 0 */
   last_track = 77; spt = 29;
   { int c[56], k = 0; for (int s = 1; s < 29; s++) { c[k++] = 39; c[k++] = (s*3) % 29 ? (s*3) % 29 : 28; }
@@ -94,14 +94,14 @@ int main(void) {
     img[39][ord[27]][0] = 39; img[39][ord[27]][1] = 0;
     n = walk(39, 1, &res); check("D80 last block -> 39/0 header ends", n, res, 224, -1, 0, 0, 0);
     img[39][ord[27]][0] = 39; img[39][ord[27]][1] = 1;
-    n = walk(39, 1, &res); check("D80 last block -> 39/1 loop", n, res, 224, 2, 67, 39, 1);
+    n = walk(39, 1, &res); check("D80 last block -> 39/1 loop", n, res, 224, 2, 66, 39, 1);
   }
   /* DNP: header 1/1 links to first dir block; dir blocks on x/0 are valid */
   last_track = 100; spt = 256 > 40 ? 40 : 40;
   { int c[] = {1,1, 1,34, 10,0, 11,0, 2,5}; chain(D64_TYPE_DNP, c, 5); }
   n = walk(1, 1, &res); check("DNP dir on 1/34 10/0 11/0 2/5 (x/0 valid)", n, res, 32, -1, 0, 0, 0);
   img[2][5][0] = 10; img[2][5][1] = 0;
-  n = walk(1, 1, &res); check("DNP loop 2/5 -> 10/0 (Brent)", n, res, 48, 2, 67, 2, 5);
+  n = walk(1, 1, &res); check("DNP loop 2/5 -> 10/0 (Brent)", n, res, 48, 2, 66, 2, 5);
   /* long DNP chain with a late loop: Brent must stop within two rounds */
   { static int c[2*1000]; int k = 0;
     for (int t = 2; t < 27; t++) for (int s = 0; s < 40; s++) { c[k++] = t; c[k++] = s; }
