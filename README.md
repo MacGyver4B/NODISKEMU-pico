@@ -829,11 +829,26 @@ emulation code can be used when M-E is called.
 New (format) a disk image. The corresponding BASIC 4 command is
 `HEADER`.
 
-Format works only if a disk image is already mounted. This command will
-be ignored for DNP images unless the current directory is the root
-directory of the DNP image.
+`N:name,id` formats the mounted disk image (`N:name` without an id
+only clears the directory). This command will be ignored for DNP images
+unless the current directory is the root directory of the DNP image.
 
-Formatting D80 and D82 disk images is not supported yet.
+`N:NAME.EXT,id` with the extension of a disk image creates a new image
+file and formats it; the disk name is the file name without the
+extension. Known types: D64 (D41), D67, D71, D81, D80, D82 and the hard
+disks D60 (D9060) and D90 (D9090). The id is required, an existing file
+gives `63,FILE EXISTS`.
+
+- On a FAT directory the image is created there and not mounted:
+  a program that sends this usually wants to handle that itself.
+- On a drive with a mounted image the new file is created next to it
+  and replaces it, like a fresh disk inserted and formatted.
+
+Floppy images get a full format (every block cleared). The hard disk
+images only get their structure (quick format), and they can't be
+mounted yet: on a drive with a mounted image `N:` then reports
+`79,IMAGE FILE INVALID` and leaves the drive in the directory of the
+new file.
 
 
 ### P ###

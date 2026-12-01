@@ -1650,13 +1650,265 @@ uint8_t image_write(uint8_t part, DWORD offset, void *buffer, uint16_t bytes, ui
   return 0;
 }
 
-/* Dummy function for format */
-void format_dummy(uint8_t drive, uint8_t *name, uint8_t *id) {
-  (void)drive;
-  (void)name;
-  (void)id;
+/* ------------------------------------------------------------------------- */
+/*  N: creates a disk image in the FAT directory                             */
+/* ------------------------------------------------------------------------- */
 
-  set_error(ERROR_SYNTAX_UNKNOWN);
+/* Image types N: can create: extension (2nd/3rd letter after the D), size  */
+/* in blocks of 256 bytes, 0 for the hard disks (size from the heads).      */
+static const PROGMEM struct {
+  uint8_t  e1, e2;
+  uint16_t blocks;   /* 0: D9060/D9090, heads in e2 position below */
+} newimage_types[] = {
+  { '6','4',  683 }, { '4','1',  683 }, { '6','7',  690 }, { '7','1', 1366 },
+  { '8','1', 3200 }, { '8','0', 2083 }, { '8','2', 4166 },
+  { '6','0',    0 }, { '9','0',    0 },
+};
+
+#define HD_TRACKS   153  /* track 0 to 152 */
+#define HD_DIRTRACK 76
+
+/* Mark a block as used in the BAM block for tracks low..low+tpb-1 */
+static void hd_mark_used(uint8_t *bam, uint8_t heads, uint8_t low, uint8_t tpb,
+                         uint8_t track, uint8_t sector) {
+  if (track < low || track >= low + tpb)
+    return;
+  uint8_t *e = bam + 16 + ((track - low) * heads + sector / 32) * 5;
+  e[0]--;
+  e[1 + (sector & 31) / 8] &= (uint8_t)~(1 << (sector & 7));
+}
+
+/**
+ * hd_quickformat - write the structure of an empty D9060/D9090 image
+ * @part : partition whose imagehandle holds the new file
+ * @heads: 4 (D9060) or 6 (D9090)
+ * @label: disk name (PETSCII, zero-terminated)
+ * @id   : two characters
+ * @data : 256 bytes work area
+ *
+ * DOS 3.0 layout (as CIT and VICE write it, see CIT image.c): 0/0 points to
+ * the first directory block 76/10, the header 76/20 and the first BAM block,
+ * 0/1 is the empty bad sector list ($FF), the BAM is a chain of blocks on
+ * track 1, 9, 17 ... (D9090) or 1, 13, 25 ... (D9060), sector 0, each for
+ * 240 / (heads * 5) tracks with five bytes per track and head (free count,
+ * 32 bits). A sector number is head * 32 + sector. Quick format: the data
+ * blocks are left as they are.
+ */
+static uint8_t hd_quickformat(uint8_t part, uint8_t heads, uint8_t *label,
+                              uint8_t *id, uint8_t *data) {
+  uint16_t spt = heads * 32;
+  uint8_t  tpb = 240 / (heads * 5);
+  uint8_t  blocks = (HD_TRACKS + tpb - 1) / tpb;
+  uint8_t  i, j;
+#define HD_OFFSET(t,s) (((uint32_t)(t) * spt + (s)) * 256)
+#define HD_BAMTRACK(n) ((uint8_t)((n) * tpb + 1) >= HD_TRACKS ? (n) * tpb : (n) * tpb + 1)
+
+  /* 0/0: directory, header, BAM, id */
+  memset(data, 0, 256);
+  data[1]  = 1;
+  data[3]  = 0xff;
+  data[4]  = HD_DIRTRACK;
+  data[5]  = 10;
+  data[6]  = HD_DIRTRACK;
+  data[7]  = 20;
+  data[8]  = HD_BAMTRACK(0);
+  data[10] = id[0];
+  data[11] = id[1];
+  if (image_write(part, HD_OFFSET(0, 0), data, 256, 0))
+    return 1;
+
+  /* 0/1: no bad sectors */
+  memset(data, 0xff, 256);
+  if (image_write(part, HD_OFFSET(0, 1), data, 256, 0))
+    return 1;
+
+  /* header 76/20, linked to the directory */
+  memset(data, 0, 256);
+  data[0] = HD_DIRTRACK;
+  data[1] = 10;
+  memset(data + 6, 0xa0, 0x21 - 6);
+  for (i = 0; i < 16 && label[i]; i++)
+    data[6 + i] = label[i];
+  data[0x18] = id[0];
+  data[0x19] = id[1];
+  data[0x1b] = '3';
+  data[0x1c] = 'A';
+  if (image_write(part, HD_OFFSET(HD_DIRTRACK, 20), data, 256, 0))
+    return 1;
+
+  /* empty directory 76/10 */
+  memset(data, 0, 256);
+  data[1] = 0xff;
+  if (image_write(part, HD_OFFSET(HD_DIRTRACK, 10), data, 256, 0))
+    return 1;
+
+  /* BAM chain: next, previous ($FF $FF at the ends), first track, last + 1 */
+  for (i = 0; i < blocks; i++) {
+    uint8_t low  = i * tpb;
+    uint8_t high = (low + tpb > HD_TRACKS) ? HD_TRACKS : low + tpb;
+
+    memset(data, 0, 256);
+    data[0] = (i + 1 < blocks) ? HD_BAMTRACK(i + 1) : 0xff;
+    data[1] = (i + 1 < blocks) ? 0 : 0xff;
+    data[2] = (i > 0) ? HD_BAMTRACK(i - 1) : 0xff;
+    data[3] = (i > 0) ? 0 : 0xff;
+    data[4] = low;
+    data[5] = high;
+    for (j = 0; j < (high - low) * heads; j++) {
+      data[16 + j * 5] = 32;
+      memset(data + 17 + j * 5, 0xff, 4);
+    }
+
+    hd_mark_used(data, heads, low, tpb, 0, 0);
+    hd_mark_used(data, heads, low, tpb, 0, 1);
+    hd_mark_used(data, heads, low, tpb, HD_DIRTRACK, 20);
+    hd_mark_used(data, heads, low, tpb, HD_DIRTRACK, 10);
+    for (j = 0; j < blocks; j++)
+      hd_mark_used(data, heads, low, tpb, HD_BAMTRACK(j), 0);
+
+    if (image_write(part, HD_OFFSET(HD_BAMTRACK(i), 0), data, 256, 0))
+      return 1;
+  }
+  return 0;
+#undef HD_OFFSET
+#undef HD_BAMTRACK
+}
+
+/**
+ * new_image_type - type of image N: would create for this name
+ * @name: file name (PETSCII)
+ *
+ * Returns 0 if the extension is none N: can create, else the entry of
+ * newimage_types plus one. Unlike check_imageext() this knows the hard
+ * disk images (D60/D90), which can't be mounted, and not DNP.
+ */
+uint8_t new_image_type(uint8_t *name) {
+  uint8_t *ext = ustrrchr(name, '.');
+  uint8_t i;
+
+  if (ext == NULL || ustrlen(ext) != 4 || (ext[1] & 0x7f) != 'D')
+    return 0;
+  for (i = 0; i < sizeof(newimage_types) / sizeof(newimage_types[0]); i++)
+    if (pgm_read_byte(&newimage_types[i].e1) == ext[2] &&
+        pgm_read_byte(&newimage_types[i].e2) == ext[3])
+      return i + 1;
+  return 0;
+}
+
+/**
+ * fat_create_image - N:NAME.D80,ID creates and formats a disk image
+ * @part : partition (drive)
+ * @name : file name with a known image extension (PETSCII)
+ * @id   : disk id (two characters), NULL is an error
+ * @mount: 1 to mount the new image (the drive emulated a disk before),
+ *         0 to leave the drive in its FAT directory
+ *
+ * The file is created in the current FAT directory of the partition; if an
+ * image is mounted there, in the directory of that image, which is
+ * unmounted first. The disk name is the file name without the extension.
+ * Floppy images get a full format (all blocks cleared, like N:name,id on a
+ * mounted image), D9060/D9090 images only their structure. Those two can
+ * be created everywhere but not mounted yet; they stay unmounted.
+ */
+void fat_create_image(uint8_t part, uint8_t *name, uint8_t *id, uint8_t mount) {
+  uint8_t  label[CBM_NAME_LENGTH + 1];
+  uint8_t  *ext = ustrrchr(name, '.');
+  uint8_t  i, heads = 0;
+  uint32_t size = 0;
+  FRESULT  res;
+  path_t   path;
+  buffer_t *buf;
+
+  i = new_image_type(name);
+  if (i == 0 || id == NULL || ustrlen(id) < 2) {
+    /* no image N: can create (DNP has no fixed size), or no id */
+    set_error(ERROR_SYNTAX_UNKNOWN);
+    return;
+  }
+  size = pgm_read_word(&newimage_types[i - 1].blocks) * 256L;
+  if (size == 0) {
+    heads = (ext[2] == '6') ? 4 : 6;
+    size  = (uint32_t)HD_TRACKS * heads * 32 * 256;
+  }
+
+  /* disk name: the file name without the extension */
+  memset(label, 0, sizeof(label));
+  for (i = 0; i < CBM_NAME_LENGTH && name + i < ext; i++)
+    label[i] = name[i];
+
+  path.part    = part;
+  path.dir.fat = partition[part].current_dir.fat;
+  partition[part].fatfs->curr_dir = path.dir.fat;
+  pet2asc(name);
+
+  /* an existing file is never touched, the mounted image stays */
+  FILINFO finfo;
+  if (f_stat(partition[part].fatfs, name, &finfo) == FR_OK) {
+    set_error(ERROR_FILE_EXISTS);
+    return;
+  }
+
+  buf = alloc_buffer();
+  if (buf == NULL)
+    return;
+
+  if (partition[part].fop == &d64ops && image_unmount(part))
+    goto out;
+  partition[part].fatfs->curr_dir = path.dir.fat;
+
+  res = f_open(partition[part].fatfs, &partition[part].imagehandle, name,
+               FA_CREATE_NEW | FA_READ | FA_WRITE);
+  if (res != FR_OK) {
+    parse_error(res, 0);
+    goto out;
+  }
+
+  /* reserve the whole image, the card may be too small */
+  res = f_lseek(&partition[part].imagehandle, size);
+  if (res != FR_OK || partition[part].imagehandle.fsize != size) {
+    f_close(&partition[part].imagehandle);
+    f_unlink(partition[part].fatfs, name);
+    set_error(res != FR_OK ? ERROR_DRIVE_NOT_READY : ERROR_DISK_FULL);
+    goto out;
+  }
+
+  if (heads) {
+    /* hard disk images can't be mounted yet: when a disk was wanted, */
+    /* say so - the drive is left in the directory of the new image   */
+    if (hd_quickformat(part, heads, label, id, buf->data) == 0)
+      set_error(mount ? ERROR_IMAGE_INVALID : ERROR_OK);
+    f_close(&partition[part].imagehandle);
+    goto out;
+  }
+
+  /* floppy: mount it and let the image code format it */
+  free_buffer(buf);
+  buf = NULL;
+  if (d64_mount(&path, name)) {
+    f_close(&partition[part].imagehandle);
+    return;
+  }
+  partition[part].fop = &d64ops;
+  set_error(ERROR_OK);
+  format(part, label, id);
+
+  if (mount) {
+    update_current_dir(&path);
+  } else {
+    uint8_t error = current_error;
+    image_unmount(part);
+    if (current_error == ERROR_OK)
+      set_error(error);
+  }
+
+ out:
+  if (buf)
+    free_buffer(buf);
+}
+
+/* N: on a FAT directory: create a disk image if the name says which */
+void format_dummy(uint8_t drive, uint8_t *name, uint8_t *id) {
+  fat_create_image(drive, name, id, 0);
 }
 
 const PROGMEM fileops_t fatops = {  // These should be at bottom, to be consistent with d64ops

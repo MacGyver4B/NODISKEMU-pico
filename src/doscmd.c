@@ -1499,6 +1499,14 @@ static void parse_new(void) {
     id++;
   }
 
+  /* N:NAME.D80,ID on a drive that emulates a disk: a new image next to */
+  /* the mounted one takes its place, like a fresh disk inserted and    */
+  /* formatted. On a FAT directory format() creates it without mounting. */
+  if (partition[part].fop == &d64ops && new_image_type(name)) {
+    fat_create_image(part, name, id, 1);
+    return;
+  }
+
   format(part, name, id);
 }
 
