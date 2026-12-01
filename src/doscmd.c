@@ -1440,7 +1440,8 @@ static void parse_memory(void) {
   else if (command_buffer[2] == 'R')
     handle_memread();
   else
-    set_error(ERROR_SYNTAX_UNKNOWN);
+    /* CBM DOS: an unknown M- command is an invalid command (31) */
+    set_error(ERROR_SYNTAX_UNABLE);
 }
 
 /* --------- */
@@ -2342,7 +2343,8 @@ void parse_doscommand(void) {
     break;
 
   default:
-    set_error(ERROR_SYNTAX_UNKNOWN);
+    /* CBM DOS (PARSEX, all versions): no such command is 31 */
+    set_error(ERROR_SYNTAX_UNABLE);
     break;
   }
 }
