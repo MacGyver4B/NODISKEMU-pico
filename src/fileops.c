@@ -1136,9 +1136,6 @@ void file_open(uint8_t secondary) {
     return;
   }
 
-  previous_file_path   = path;
-  previous_file_dirent = dent;
-
   switch (mode) {
   case OPEN_MODIFY:
   case OPEN_READ:
@@ -1153,6 +1150,14 @@ void file_open(uint8_t secondary) {
     display_filename_write(path.part,CBM_NAME_LENGTH,dent.name);
     open_write(&path, &dent, filetype, buf, (mode == OPEN_APPEND));
     break;
+  }
+
+  /* Remember the file for LOAD "*" - after open_write, which fills in */
+  /* the directory entry of a new file in an image, and only for LOAD  */
+  /* and SAVE (secondary 0 and 1), as CBM DOS does ($D9F1 in the 1541) */
+  if (secondary <= 1) {
+    previous_file_path   = path;
+    previous_file_dirent = dent;
   }
 
   free_unopened_buffer(buf);
