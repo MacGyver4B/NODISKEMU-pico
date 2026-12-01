@@ -2289,6 +2289,38 @@ static void format_d82_image(uint8_t part, buffer_t *buf, uint8_t *name, uint8_t
   format_d80_image(part, buf, name, idbuf);
 }
 
+/**
+ * format_clear_errors - mark all sectors of a track as error-free
+ * @part : partition number
+ * @track: track number
+ *
+ * Formatting writes the sectors anew, so an error info block appended
+ * to the image (D64/D71/D81/D80/D82 with error bytes) must not keep
+ * reporting the old errors for them. The block itself stays, its
+ * bytes become 1 (no error). From sd2iec (Martin Thierer, 280dd2e).
+ */
+static uint8_t format_clear_errors(uint8_t part, uint8_t track) {
+  uint8_t  ones[40]; /* the most sectors of any track with error info (D81) */
+  uint32_t offset;
+
+  if (!(partition[part].imagetype & D64_HAS_ERRORINFO))
+    return 0;
+
+  switch (partition[part].imagetype & D64_TYPE_MASK) {
+  case D64_TYPE_D41: offset = D41_ERROR_OFFSET; break;
+  case D64_TYPE_D71: offset = D71_ERROR_OFFSET; break;
+  case D64_TYPE_D81: offset = D81_ERROR_OFFSET; break;
+  case D64_TYPE_D80: offset = D80_ERROR_OFFSET; break;
+  case D64_TYPE_D82: offset = D82_ERROR_OFFSET; break;
+  default: return 0;
+  }
+
+  memset(ones, 1, sizeof(ones));
+  errorcache.part = 255;
+  return image_write(part, offset + sector_lba(part, track, 0),
+                     ones, sectors_per_track(part, track), 0);
+}
+
 static void d64_format(uint8_t part, uint8_t *name, uint8_t *id) {
   buffer_t *buf;
   uint8_t  idbuf[5];
@@ -2327,6 +2359,8 @@ static void d64_format(uint8_t part, uint8_t *name, uint8_t *id) {
                         buf->data, 256, 0))
           return;
       }
+      if (format_clear_errors(part, t))
+        return;
     }
 
     /* Copy the new ID into the buffer */
@@ -2352,6 +2386,8 @@ static void d64_format(uint8_t part, uint8_t *name, uint8_t *id) {
                         buf->data, 256, 0))
           return;
       }
+      if (format_clear_errors(part, t))
+        return;
     }
   }
   idbuf[2] = 0xa0;
@@ -2364,8 +2400,6 @@ static void d64_format(uint8_t part, uint8_t *name, uint8_t *id) {
 
   /* call imagetype-specific format function */
   partition[part].d64data.format_function(part, buf, name, idbuf);
-
-  /* FIXME: Clear the error info block */
 }
 
 
