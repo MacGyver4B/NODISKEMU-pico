@@ -111,14 +111,30 @@ typedef struct {
  * @track : track of the current directory sector
  * @sector: sector of the current directory sector
  * @entry : number of the current directory entry in its sector
+ * @walk  : loop detection while a directory is read (d64_opendir sets it up,
+ *          only meaningful in a dh_t)
+ * @walk.dirtrack: directory track of a format whose directory stays on one
+ *          track (CBM formats), 0 if it may span tracks (DNP)
+ * @walk.seen    : sectors of dirtrack that were read already (bitmap)
+ * @walk.cp_track, @walk.cp_sector: checkpoint of Brent's cycle detection
+ * @walk.power, @walk.steps: Brent's step counters
  *
  * This structure addresses an entry in a D64 directory by its track,
- * sector and entry (8 entries per sector).
+ * sector and entry (8 entries per sector). The walk part costs no RAM in
+ * the unions that hold a d64dh (FAT handles are larger).
  */
 struct d64dh {
   uint8_t track;
   uint8_t sector;
   uint8_t entry;
+  struct {
+    uint8_t  dirtrack;
+    uint8_t  seen[5];   /* 40 sectors: the most of any directory track (D81) */
+    uint8_t  cp_track;
+    uint8_t  cp_sector;
+    uint16_t power;
+    uint16_t steps;
+  } walk;
 };
 
 /* Ops type selector for cbmdirent_t */
