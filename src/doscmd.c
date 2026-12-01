@@ -763,7 +763,9 @@ static void parse_block(void) {
       }
     } else {
       if (command_buffer[0] == 'B')
-        buf->data[0] = buf->position-1; // FIXME: Untested, verify!
+        /* B-W stores the buffer pointer - 1 as the length of the block, */
+        /* at least 1 (BLKWT in all CBM DOS versions: cmp #2, bcs, ldy #1) */
+        buf->data[0] = buf->position < 2 ? 1 : buf->position - 1;
       write_sector(buf, part, params[2], params[3]);
     }
     break;
