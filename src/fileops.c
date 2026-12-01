@@ -1137,10 +1137,17 @@ void file_open(uint8_t secondary) {
   }
 
   switch (mode) {
-  case OPEN_MODIFY:
   case OPEN_READ:
-    /* Modify is the same as read, but allows reading *ed files.        */
-    /* FAT doesn't have anything equivalent, so both are mapped to READ */
+    /* A file that was never closed (* in the listing) can't be read, */
+    /* CBM DOS (all versions) reports 60. Modify reads it anyway.    */
+    if (dent.typeflags & FLAG_SPLAT) {
+      set_error(ERROR_WRITE_FILE_OPEN);
+      break;
+    }
+    /* fall through */
+  case OPEN_MODIFY:
+    /* Modify is the same as read, but allows reading *ed files: images */
+    /* mark them in the directory, FAT with the system attribute.      */
     display_filename_read(path.part,CBM_NAME_LENGTH,dent.name);
     open_read(&path, &dent, buf);
     break;

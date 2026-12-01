@@ -285,6 +285,7 @@ FRESULT f_sync (FIL*);                                      /* Flush cached data
 FRESULT f_unlink (FATFS*, const UCHAR*);                    /* Delete an existing file or directory */
 FRESULT f_mkdir (FATFS*, const UCHAR*);                     /* Create a new directory */
 FRESULT f_chmod (FATFS*, const UCHAR*, BYTE, BYTE);         /* Change file/dir attriburte */
+FRESULT f_fchmod (FIL*, BYTE, BYTE);                        /* Change attributes of an open file */
 FRESULT f_rename (FATFS*, const UCHAR*, const UCHAR*);      /* Rename/Move a file or directory */
 FRESULT f_mkfs (BYTE, BYTE, WORD);                          /* Create a file system on the drive */
 FRESULT f_chdir (FATFS*, const UCHAR*);                     /* Change current directory */
@@ -305,6 +306,7 @@ FRESULT f_sync (FIL*);                                      /* Flush cached data
 FRESULT f_unlink (const UCHAR*);                            /* Delete an existing file or directory */
 FRESULT f_mkdir (const UCHAR*);                             /* Create a new directory */
 FRESULT f_chmod (const UCHAR*, BYTE, BYTE);                 /* Change file/dir attriburte */
+FRESULT f_fchmod (FIL*, BYTE, BYTE);                        /* Change attributes of an open file */
 FRESULT f_rename (const UCHAR*, const UCHAR*);              /* Rename/Move a file or directory */
 FRESULT f_mkfs (BYTE, BYTE, WORD);                          /* Create a file system on the drive */
 FRESULT f_chdir (const UCHAR*);                             /* Change current directory */
