@@ -473,6 +473,44 @@ static uint8_t write_data(buffer_t *buf) {
  *
  * This function writes the contents of buf to the associated file.
  */
+/**
+ * fat_rel_pad - fill the last block of a REL file with empty records
+ * @buf: buffer of the REL file
+ *
+ * The CBM drives keep REL files in blocks of 254 bytes and fill the rest of
+ * the last block with empty records ($FF, then zeros), so records exist up
+ * to the end of that block (no 50 RECORD NOT PRESENT before it). The same
+ * is done here on the file data (without the P00 header). Records are
+ * limited to 65535, below the size a super side sector allows (DOS 3).
+ * The file pointer is left where it was.
+ */
+static uint8_t fat_rel_pad(buffer_t *buf) {
+  FIL     *fh   = &buf->pvt.fat.fh;
+  uint32_t keep = fh->fptr;
+  uint32_t size = fh->fsize - buf->pvt.fat.headersize;
+  uint32_t end  = size ? (size + 253) / 254 * 254 : 254;
+  uint8_t  len  = buf->recordlen;
+  FRESULT  res;
+  UINT     bw;
+
+  if (size + len > end)
+    return 0;
+  res = f_lseek(fh, fh->fsize);
+  buf->data[2] = 255;
+  memset(buf->data + 3, 0, 253);
+  while (res == FR_OK && size + len <= end) {
+    res = f_write(fh, buf->data + 2, len, &bw);
+    size += len;
+  }
+  if (res == FR_OK)
+    res = f_lseek(fh, keep);
+  if (res != FR_OK) {
+    parse_error(res, 1);
+    return 1;
+  }
+  return 0;
+}
+
 static uint8_t fat_file_write(buffer_t *buf) {
   FRESULT res = FR_OK;
   uint32_t fptr;
@@ -529,6 +567,10 @@ static uint8_t fat_file_write(buffer_t *buf) {
     }
     buf->fptr = buf->pvt.fat.fh.fptr - buf->pvt.fat.headersize;
   }
+
+  /* REL file grown: empty records up to the end of its last block */
+  if (buf->recordlen && buf->pvt.fat.fh.fsize - buf->pvt.fat.headersize > fptr)
+    return fat_rel_pad(buf);
 
   return 0;
 }
@@ -832,6 +874,10 @@ void fat_open_rel(path_t *path, cbmdirent_t *dent, buffer_t *buf, uint8_t length
 
   buf->pvt.fat.headersize = (uint8_t)buf->pvt.fat.fh.fptr;
   buf->recordlen  = length;
+
+  /* a new file starts with one block of empty records, as on the drives */
+  if (!mode && fat_rel_pad(buf))
+    return;
   mark_write_buffer(buf);
   buf->read      = 1;
   buf->cleanup   = fat_file_close;

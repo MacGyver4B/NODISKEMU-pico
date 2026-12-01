@@ -1823,6 +1823,24 @@ static void d64_open_write(path_t *path, cbmdirent_t *dent, uint8_t type, buffer
 
 #define REL_BLOCK_BYTES      254
 
+/*
+ * DOS versions and REL files, by image type:
+ *   D67 (2040/3040 DOS 1)      no REL files at all
+ *   D41 (DOS 2.1/2.6), D71 (1571 DOS 3.0), D80 (8050 DOS 2.5/2.7)
+ *                              side sectors only: 6 * 120 = 720 data blocks
+ *   D82 (8250 DOS 2.7), D81 (1581 DOS 10), D60/D90 (D9060/D9090 DOS 3.0)
+ *                              super side sector: 126 groups of 6
+ * Reading follows what is on the disk (a super side sector is recognised
+ * by $FE at byte 2 on every format); the type only decides how new files
+ * are created. The D80 rule is from the 8050 DOS in VICE (same as CIT).
+ */
+static uint8_t rel_super_type(uint8_t part) {
+  uint8_t type = partition[part].imagetype & D64_TYPE_MASK;
+
+  return type == D64_TYPE_D81 || type == D64_TYPE_D82;
+  /* D60/D90: add here when the HD images can be mounted (Pico) */
+}
+
 /**
  * rel_io - read or write part of a sector
  * @part : partition
@@ -2076,6 +2094,11 @@ static uint8_t rel_extend(buffer_t *buf, uint32_t size) {
   uint8_t  len   = buf->recordlen;
   uint32_t used  = rel_size(buf);
   uint8_t  ts[2], zero[16];
+  uint8_t  missing = (current_error == ERROR_RECORD_MISSING);
+
+  /* 50 from positioning past the end must not hide 72 or 52 */
+  if (missing)
+    set_error(ERROR_OK);
 
   if (!(partition[part].imagehandle.flag & FA_WRITE)) {
     set_error(ERROR_WRITE_PROTECT);
@@ -2120,7 +2143,10 @@ static uint8_t rel_extend(buffer_t *buf, uint32_t size) {
   if (rel_io(part, ts[0], ts[1], 0, zero, 2, 1))
     return 1;
 
-  return rel_update_entry(buf) | res;
+  res |= rel_update_entry(buf);
+  if (!res && missing && current_error == ERROR_OK)
+    set_error(ERROR_RECORD_MISSING);    /* as the drives: 50 stays after P */
+  return res;
 }
 
 /* Read the record at buf->fptr into the buffer */
@@ -2309,9 +2335,8 @@ static uint8_t rel_create(path_t *path, cbmdirent_t *dent, buffer_t *buf, uint8_
   rel->lastbyte   = 1;
   rel->cachess    = 0xffff;
 
-  /* 1581 and 8250 use a super side sector */
-  uint8_t type = partition[part].imagetype & D64_TYPE_MASK;
-  if (type == D64_TYPE_D81 || type == D64_TYPE_D82) {
+  /* 1581, 8250 and DOS 3.0 hard disks use a super side sector */
+  if (rel_super_type(part)) {
     uint8_t xt = st, xs = ss;
 
     if (rel_new_sector(part, &xt, &xs))
@@ -2360,8 +2385,9 @@ static void d64_open_rel(path_t *path, cbmdirent_t *dent, buffer_t *buf, uint8_t
   d64relfh_t *rel = &buf->pvt.d64rel;
   uint8_t stored = length;
 
-  /* CMD native partitions are not supported */
-  if ((partition[path->part].imagetype & D64_TYPE_MASK) == D64_TYPE_DNP) {
+  /* CMD native partitions are not supported, DOS 1 has no REL files */
+  if ((partition[path->part].imagetype & D64_TYPE_MASK) == D64_TYPE_DNP ||
+      (partition[path->part].imagetype & D64_TYPE_MASK) == D64_TYPE_D67) {
     set_error(ERROR_SYNTAX_UNABLE);
     return;
   }
