@@ -3076,6 +3076,300 @@ static void d64_format(uint8_t part, uint8_t *name, uint8_t *id) {
 
 
 /* ------------------------------------------------------------------------- */
+/*  V - validate a disk image                                                */
+/* ------------------------------------------------------------------------- */
+/* Concept: docufolder nodiskemu/validate-repair.md. Step 1: the BAM is     */
+/* built anew from the directory; bad links, loops and cross-linked chains  */
+/* are cut (the link of the last good block becomes 0/$FF); an unclosed (*) */
+/* file is closed if its chain is complete and nothing else claims it,      */
+/* otherwise deleted. REL files: data and side sector chains are marked.    */
+
+#define V_CLOSE   0x10   /* unused bit of the type byte: * file to close */
+#define DIR_OFS_SIDE_TRACK  0x15
+#define DIR_OFS_SIDE_SECTOR 0x16
+
+enum { V_MARK, V_CHECK, V_UNMARK };
+enum { V_CLEAN, V_CUT, V_BAD };
+
+static uint8_t v_valid(uint8_t part, uint8_t t, uint8_t s) {
+  return t >= 1 && t <= get_param(part, LAST_TRACK) &&
+         s < sectors_per_track(part, t);
+}
+
+/* end a chain at this block: link 0/$FF (whole block, the length is lost) */
+static uint8_t v_cut(uint8_t part, uint8_t t, uint8_t s) {
+  static const uint8_t end[2] = { 0, 0xff };
+  return image_write(part, sector_offset(part, t, s), (void *)end, 2, 0);
+}
+
+/**
+ * v_chain - walk a block chain
+ * @part : partition
+ * @t, @s: first block
+ * @count: number of blocks (out for V_MARK/V_CHECK, in for V_UNMARK)
+ * @mode : V_MARK    allocate every block in the new BAM, cut the chain
+ *                   before a bad link or a block that is used already
+ *                   (loop or cross-link)
+ *         V_CHECK   in the old BAM: every block must be used, the chain
+ *                   must end with track 0 and must not loop (Brent)
+ *         V_UNMARK  free @count blocks of the chain again
+ *
+ * Returns V_CLEAN, V_CUT (cut, or for V_CHECK: not complete) or V_BAD
+ * (the first block is bad or used, nothing marked).
+ */
+static uint8_t v_chain(uint8_t part, uint8_t t, uint8_t s, uint16_t *count, uint8_t mode) {
+  uint8_t  link[2], cpt = t, cps = s;
+  uint16_t n = 0, power = 1, steps = 0;
+
+  if (!v_valid(part, t, s))
+    return V_BAD;
+  if (mode == V_MARK && is_free(part, t, s) <= 0)
+    return V_BAD;
+
+  while (1) {
+    if (mode == V_UNMARK) {
+      if (n == *count)
+        return V_CLEAN;
+      free_sector(part, t, s);
+    } else if (mode == V_MARK) {
+      allocate_sector(part, t, s);
+    } else if (is_free(part, t, s) != 0) {
+      *count = n;
+      return V_CUT;              /* free in the old BAM: written after it */
+    }
+    n++;
+
+    if (image_read(part, sector_offset(part, t, s), link, 2))
+      return V_CUT;
+    if (link[0] == 0)
+      break;
+
+    if (!v_valid(part, link[0], link[1]) ||
+        (mode == V_MARK && is_free(part, link[0], link[1]) <= 0)) {
+      if (mode == V_MARK)
+        v_cut(part, t, s);
+      if (mode != V_UNMARK) {
+        *count = n;
+        return V_CUT;
+      }
+    }
+
+    if (mode == V_CHECK) {
+      if (link[0] == cpt && link[1] == cps) {
+        *count = n;
+        return V_CUT;            /* loop */
+      }
+      if (++steps == power) {
+        cpt = link[0]; cps = link[1];
+        steps = 0;
+        if (power < 0x8000)
+          power <<= 1;
+      }
+    }
+    t = link[0];
+    s = link[1];
+  }
+  if (mode != V_UNMARK)
+    *count = n;
+  return V_CLEAN;
+}
+
+/* is there a closed entry with this name? (for unclosed files: @: replace) */
+static uint8_t v_closed_twin(path_t *path, uint8_t *name) {
+  dh_t dh;
+  int8_t res;
+
+  d64_opendir(&dh, path);
+  while ((res = nextdirentry(&dh)) == 0)
+    if ((ops_scratch[DIR_OFS_FILE_TYPE] & FLAG_SPLAT) &&
+        !memcmp(ops_scratch + DIR_OFS_FILE_NAME, name, CBM_NAME_LENGTH))
+      return 1;
+  return 0;
+}
+
+/* system blocks: header and BAM of each format */
+static void v_mark_system(uint8_t part) {
+  uint8_t s;
+
+  switch (partition[part].imagetype & D64_TYPE_MASK) {
+  case D64_TYPE_D71:
+    for (s = 0; s < sectors_per_track(part, D71_BAM2_TRACK); s++)
+      allocate_sector(part, D71_BAM2_TRACK, s);
+    /* fall through */
+  case D64_TYPE_D41:
+  case D64_TYPE_D67:
+  default:
+    allocate_sector(part, D41_BAM_TRACK, D41_BAM_SECTOR);
+    break;
+
+  case D64_TYPE_D81:
+    for (s = 0; s < 3; s++)
+      allocate_sector(part, D81_BAM_TRACK, s);
+    break;
+
+  case D64_TYPE_D80:
+  case D64_TYPE_D82:
+    allocate_sector(part, D80_DIR_TRACK, 0);
+    for (s = 0; s * 50 < get_param(part, LAST_TRACK); s++)
+      allocate_sector(part, D80_BAM_TRACK, D80_BAM_SECTOR + s * D80_BAM_INTERLEAVE);
+    break;
+  }
+}
+
+/* empty the BAM: every block of every track free */
+static uint8_t v_clear_bam(uint8_t part) {
+  uint8_t *ptr;
+  uint8_t t, s, spt;
+
+  for (t = 1; t <= get_param(part, LAST_TRACK); t++) {
+    spt = sectors_per_track(part, t);
+    if (move_bam_window(part, t, BAM_BITFIELD, &ptr))
+      return 1;
+    memset(ptr, 0, (spt + 7) / 8);
+    for (s = 0; s < spt; s++)
+      ptr[s >> 3] |= 1 << (s & 7);
+    bam_buffer->mustflush = 1;
+    if (move_bam_window(part, t, BAM_FREECOUNT, &ptr))
+      return 1;
+    *ptr = spt;
+    bam_buffer->mustflush = 1;
+  }
+  return 0;
+}
+
+void d64_validate(path_t *path) {
+  uint8_t  part = path->part;
+  uint8_t  entry[32];
+  uint8_t  dirtrack = get_param(part, DIR_TRACK);
+  uint8_t  type, res, lastt = 0, lasts = 0;
+  uint16_t count;
+  int8_t   dres;
+  dh_t     dh;
+
+  if ((partition[part].imagetype & D64_TYPE_MASK) == D64_TYPE_DNP) {
+    /* subdirectories: not yet */
+    set_error(ERROR_SYNTAX_UNABLE);
+    return;
+  }
+
+  /* Pass 1, old BAM: decide about the unclosed files */
+  d64_opendir(&dh, path);
+  while ((dres = nextdirentry(&dh)) == 0) {
+    type = ops_scratch[DIR_OFS_FILE_TYPE];
+    if (type == 0 || (type & FLAG_SPLAT))
+      continue;
+
+    struct d64dh pos = dh.dir.d64;
+    pos.entry--;
+    memcpy(entry, ops_scratch, 32);
+    res = v_chain(part, entry[DIR_OFS_TRACK], entry[DIR_OFS_SECTOR], &count, V_CHECK);
+    if (res == V_CLEAN && (type & TYPE_MASK) == TYPE_REL)
+      res = v_chain(part, entry[DIR_OFS_SIDE_TRACK], entry[DIR_OFS_SIDE_SECTOR], &count, V_CHECK);
+    if (res == V_CLEAN && !v_closed_twin(path, entry + DIR_OFS_FILE_NAME))
+      entry[DIR_OFS_FILE_TYPE] = type | V_CLOSE;
+    else
+      entry[DIR_OFS_FILE_TYPE] = 0;     /* incomplete or @: replace: gone */
+    if (write_entry(part, &pos, entry, 0))
+      return;
+  }
+
+  /* Pass 2: the new BAM */
+  d64_bam_commit();
+  if (v_clear_bam(part))
+    return;
+  v_mark_system(part);
+
+  /* the directory blocks first, so no file chain can claim one */
+  d64_opendir(&dh, path);
+  while (1) {
+    dres = nextdirentry(&dh);
+    if (dres == 2 || (dres == 1 && current_error == ERROR_ILLEGAL_TS)) {
+      /* the directory loops or has a bad link: it ends here */
+      v_cut(part, dh.dir.d64.track, dh.dir.d64.sector);
+      break;
+    }
+    if (dres)
+      break;
+    if ((dh.dir.d64.track != lastt || dh.dir.d64.sector != lasts) &&
+        is_free(part, dh.dir.d64.track, dh.dir.d64.sector) > 0)
+      allocate_sector(part, dh.dir.d64.track, dh.dir.d64.sector);
+    lastt = dh.dir.d64.track;
+    lasts = dh.dir.d64.sector;
+  }
+
+  /* then the files */
+  d64_opendir(&dh, path);
+  while (nextdirentry(&dh) == 0) {
+    type = ops_scratch[DIR_OFS_FILE_TYPE];
+    if (type == 0)
+      continue;
+
+    struct d64dh pos = dh.dir.d64;
+    pos.entry--;
+    memcpy(entry, ops_scratch, 32);
+
+    /* 1581 partition: a range of blocks without a chain */
+    if ((partition[part].imagetype & D64_TYPE_MASK) == D64_TYPE_D81 &&
+        (type & TYPE_MASK) == 5) {
+      uint8_t t = entry[DIR_OFS_TRACK], s = entry[DIR_OFS_SECTOR];
+      count = entry[DIR_OFS_SIZE_LOW] + 256 * entry[DIR_OFS_SIZE_HI];
+      while (count-- && v_valid(part, t, s)) {
+        allocate_sector(part, t, s);
+        if (++s == sectors_per_track(part, t)) {
+          s = 0;
+          t++;
+        }
+      }
+      continue;
+    }
+
+    /* separator lines and empty entries: no chain (0/0 or the header) */
+    if (entry[DIR_OFS_TRACK] == 0 ||
+        (entry[DIR_OFS_TRACK] == dirtrack && entry[DIR_OFS_SECTOR] == 0))
+      continue;
+
+    res = v_chain(part, entry[DIR_OFS_TRACK], entry[DIR_OFS_SECTOR], &count, V_MARK);
+    if ((type & TYPE_MASK) == TYPE_REL && res != V_BAD) {
+      uint16_t sscount;
+      v_chain(part, entry[DIR_OFS_SIDE_TRACK], entry[DIR_OFS_SIDE_SECTOR], &sscount, V_MARK);
+      count += sscount;
+    }
+
+    if (type & V_CLOSE) {
+      if (res == V_CLEAN) {
+        /* complete: close it afterwards */
+        entry[DIR_OFS_FILE_TYPE] = (type & (uint8_t)~V_CLOSE) | FLAG_SPLAT;
+      } else {
+        /* cross-linked: incomplete after all */
+        if (res == V_CUT)
+          v_chain(part, entry[DIR_OFS_TRACK], entry[DIR_OFS_SECTOR], &count, V_UNMARK);
+        entry[DIR_OFS_FILE_TYPE] = 0;
+        count = 0;
+      }
+    } else if (res == V_BAD) {
+      /* no block of its own: keep the entry as a hint, as DEL on the header */
+      entry[DIR_OFS_FILE_TYPE] = FLAG_SPLAT | TYPE_DEL;
+      entry[DIR_OFS_TRACK]  = dirtrack;
+      entry[DIR_OFS_SECTOR] = 0;
+      count = 0;
+    } else if (res == V_CLEAN && entry[DIR_OFS_FILE_TYPE] == type) {
+      continue;                         /* nothing changed */
+    }
+
+    entry[DIR_OFS_SIZE_LOW] = count & 0xff;
+    entry[DIR_OFS_SIZE_HI]  = count >> 8;
+    if (write_entry(part, &pos, entry, 0))
+      return;
+  }
+
+  if (current_error == ERROR_OK || current_error == ERROR_ILLEGAL_TS)
+    set_error(ERROR_OK);
+  d64_bam_commit();
+}
+
+
+
+/* ------------------------------------------------------------------------- */
 /*  ops struct                                                               */
 /* ------------------------------------------------------------------------- */
 

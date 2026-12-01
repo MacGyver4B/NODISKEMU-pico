@@ -1243,6 +1243,34 @@ static void parse_initialize(void) {
 }
 
 
+/* ---------------- */
+/*  V - Validate    */
+/* ---------------- */
+static void parse_validate(void) {
+  uint8_t *name = command_buffer + 1;
+  path_t  path;
+
+  clean_cmdbuffer();
+#ifdef CONFIG_MULTIDRIVE
+  md_drive_exact = 1;
+  path.part = parse_partition(&name);
+  md_drive_exact = 0;
+#else
+  path.part = parse_partition(&name);
+#endif
+  if (path.part >= max_part) {
+    set_error(ERROR_DRIVE_NOT_READY);
+    return;
+  }
+
+  if (partition[path.part].fop == &d64ops) {
+    path.dir = partition[path.part].current_dir;
+    d64_validate(&path);
+  }
+  /* FAT (unclosed files) follows, see validate-repair.md */
+}
+
+
 /* ------------ */
 /*  M commands  */
 /* ------------ */
@@ -2398,6 +2426,10 @@ void parse_doscommand(void) {
 
   case 'U':
     parse_user();
+    break;
+
+  case 'V':
+    parse_validate();
     break;
 
   case 'X':
