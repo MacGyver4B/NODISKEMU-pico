@@ -18,7 +18,7 @@
 
    menu-drives.c: The "Configure drives" menu of the multi-drive support
 
-   Shows all devices and drives of NODISKEMU.CFG, lets the user change
+   Shows all devices and drives of PETSD2.CFG, lets the user change
    addresses, add and remove drives and devices and writes the file
    line by line, keeping comments. Without a configuration file the
    single legacy device is shown; as long as nothing but its address
@@ -70,7 +70,7 @@ typedef struct {
   uint8_t   sub[6];                /* submenu row -> SUB_*             */
   uint8_t   sub_entry;             /* tab index the submenu is about   */
   uint8_t   slots_used;            /* bit mask of used path slots      */
-  uint8_t   had_lines;             /* NODISKEMU.CFG had drive lines        */
+  uint8_t   had_lines;             /* PETSD2.CFG had drive lines        */
   uint8_t   file_exists;
   buffer_t  *bufs[1 + PATH_BUFFERS];
 } state_t;
@@ -347,7 +347,7 @@ typedef char pick_fits_buffer[(sizeof(pick_t) <= 256) ? 1 : -1];
  *
  * The display name is the long name if it fits into 16 characters like
  * the computer shows it, otherwise the 8.3 name (e.g. ARCHON~1.D64).
- * For NODISKEMU.CFG pk->lfn holds the full long name of the entry found
+ * For PETSD2.CFG pk->lfn holds the full long name of the entry found
  * afterwards, or its 8.3 name if it has none or a longer one than
  * _MAX_LFN_LENGTH. Hidden entries (starting with a dot) are skipped.
  * Returns the number of matching entries passed when n is not found.

@@ -737,17 +737,12 @@ static void parse_block(void) {
     }
 
     uint8_t part = buf->pvt.buffer.part;
-#ifdef CONFIG_DUAL_DRIVE
+#ifdef CONFIG_MULTIDRIVE
     /* The second parameter is the drive: U1:2,1,39,0 reads from drive 1
-       (or from drive 0's disk while drive 1 follows drive 0) */
-    if (pcount >= 4 && params[1] < 2)
-      part = DRIVE_PART(params[1]);
-#elif defined(CONFIG_MULTIDRIVE)
-    /* The second parameter is the drive: U1:2,1,39,0 reads from drive 1
-       of the addressed device */
+       (or from drive 0's disk if the device has no drive 1 in PETSD2.CFG) */
     if (md_active && pcount >= 4 && params[1] < MD_DRIVES) {
       uint8_t slot = md_drive_slot(params[1]);
-      if (slot < max_part)
+      if (slot != MD_NO_SLOT)
         part = slot;
     }
 #endif
@@ -2235,7 +2230,7 @@ static void parse_xcommand(void) {
     write_configuration();
     set_error_ts(ERROR_STATUS,MD_CUR_ADDRESS,0);
 #ifdef CONFIG_MULTIDRIVE
-    /* address changes of the addressed device go to NODISKEMU.CFG */
+    /* address changes of the addressed device go to PETSD2.CFG */
     md_store_address();
 #endif
     break;
