@@ -1515,10 +1515,11 @@ static int8_t d64_readdir(dh_t *dh, cbmdirent_t *dent) {
   dent->typeflags = (ops_scratch[DIR_OFS_FILE_TYPE] ^ FLAG_SPLAT)
     & ~FLAG_HIDDEN;
 
-  if ((dent->typeflags & TYPE_MASK) > TYPE_DIR)
-    /* Change invalid types to DEL */
+  if ((dent->typeflags & EXT_TYPE_MASK) > TYPE_DIR)
+    /* Mark invalid file types (7..15, displayed as "???"); masking   */
+    /* them with 7 made e.g. $8A a PRG.  From sd2iec (Martin Thierer) */
     /* FIXME: Should exclude DIR on non-DNP */
-    dent->typeflags &= (uint8_t)~TYPE_MASK;
+    dent->typeflags = (dent->typeflags & (uint8_t)~EXT_TYPE_MASK) | TYPE_INV;
 
   dent->pvt.dxx.dh = dh->dir.d64;
   dent->pvt.dxx.dh.entry -= 1; /* undo increment in nextdirentry */
