@@ -3328,6 +3328,14 @@ void d64_validate(path_t *path) {
         (entry[DIR_OFS_TRACK] == dirtrack && entry[DIR_OFS_SECTOR] == 0))
       continue;
 
+    /* first block used by the system or an earlier entry: directory art
+       (an entry sharing another one's blocks), left alone; an unclosed
+       file there is incomplete and goes in the V_CLOSE branch below */
+    if (!(type & V_CLOSE) &&
+        v_valid(part, entry[DIR_OFS_TRACK], entry[DIR_OFS_SECTOR]) &&
+        is_free(part, entry[DIR_OFS_TRACK], entry[DIR_OFS_SECTOR]) <= 0)
+      continue;
+
     res = v_chain(part, entry[DIR_OFS_TRACK], entry[DIR_OFS_SECTOR], &count, V_MARK);
     if ((type & TYPE_MASK) == TYPE_REL && res != V_BAD) {
       uint16_t sscount;
@@ -3347,7 +3355,7 @@ void d64_validate(path_t *path) {
         count = 0;
       }
     } else if (res == V_BAD) {
-      /* no block of its own: keep the entry as a hint, as DEL on the header */
+      /* impossible first block: keep the entry as a hint, as DEL on the header */
       entry[DIR_OFS_FILE_TYPE] = FLAG_SPLAT | TYPE_DEL;
       entry[DIR_OFS_TRACK]  = dirtrack;
       entry[DIR_OFS_SECTOR] = 0;

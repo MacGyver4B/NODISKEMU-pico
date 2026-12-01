@@ -8,7 +8,7 @@ class D:
     def setlink(s,t,se,lt,ls): o=off(t,se); s.d[o]=lt; s.d[o+1]=ls
     def entries(s):
         t,se=18,1; r=[]
-        while t:
+        while t and len(r)<8*20:          # dirloop: stop after 20 blocks
             o=off(t,se)
             for i in range(8): r.append((o+i*32, s.d[o+i*32:o+i*32+32]))
             t,se=s.d[o],s.d[o+1]
@@ -40,5 +40,9 @@ d=D('splatbad.d64'); o=d.entry('c'); ch=d.chain(o); d.d[o+2]&=0x7f; d.setlink(*c
 d=D('twin.d64'); oa=d.entry('a'); od=d.entry('d'); d.d[od+2]=0x02; d.d[od+5:od+21]=d.d[oa+5:oa+21]; d.save()
 # dirloop: dir block links to itself (18/1 -> 18/1)
 d=D('dirloop.d64'); d.setlink(18,1,18,1); d.save()
-for f in ('lost','loop','cross','splatok','splatbad','twin','dirloop'):
+# art: file d points to b's first block (directory art), d's own blocks get lost
+d=D('art.d64'); ob=d.entry('b'); od=d.entry('d'); d.d[od+3:od+5]=d.d[ob+3:ob+5]; d.save()
+# artsplat: as art, but d unclosed: deleted
+d=D('artsplat.d64'); ob=d.entry('b'); od=d.entry('d'); d.d[od+3:od+5]=d.d[ob+3:ob+5]; d.d[od+2]&=0x7f; d.save()
+for f in ('lost','loop','cross','splatok','splatbad','twin','dirloop','art','artsplat'):
     d=D(f+'.d64'); print(f, [(e[2], e[5:9].rstrip(b'\xa0'), e[30]) for o,e in d.entries()[:5]])
