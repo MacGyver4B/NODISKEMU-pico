@@ -80,7 +80,7 @@
 /* Note that if _USE_LFN_DBCS is set, this value    */
 /* represents the characters needed, not bytes      */
 #ifdef CONFIG_MULTIDRIVE
-/* multi-drive: the drives menu writes full long names to NODISKEMU.CFG */
+/* multi-drive: the drives menu writes full long names to PETSD2.CFG */
 #  define _MAX_LFN_LENGTH 64
 #else
 #  define _MAX_LFN_LENGTH 20
