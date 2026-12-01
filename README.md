@@ -115,7 +115,17 @@ To show only directories, both =B (CMD-compatible) and =D can be used.
 On a real Commodore drive D matches everything.
 To include hidden files in the directory, use *=H - on a 1541 this doesn't
 do anything. NODISKEMU marks hidden files with an H after the lock mark,
-i.e. "PRG<H" or "PRG H".
+i.e. "PRG<H" or "PRG H". On FAT a file is hidden by the hidden attribute.
+
+### Unclosed files ###
+
+A file that is being written, or that was never closed (power loss,
+reset), is listed with a `*` in front of its type ("*SEQ"), like on a
+Commodore drive. Opening it for reading gives `60,WRITE FILE OPEN`, the
+modify mode (`,M`) reads it anyway. Images keep the mark in the
+directory entry as CBM DOS does, on FAT it is the system attribute: set
+when the file is opened for writing or appending, removed on CLOSE.
+On a PC `attrib -s` removes it. REL files are never marked.
 
 CMD-style "short" and "long" directory listings with timestamps are supported
 ("$=T"), including timestamp filters. Please read a CMD manual for a complete
