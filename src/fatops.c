@@ -602,6 +602,16 @@ static uint8_t fat_file_close(buffer_t *buf) {
     /* Write the remaining data using the callback */
     if (buf->refill(buf))
       return 1;
+
+    /* The file is complete: remove the unclosed mark (* in the listing). */
+    /* REL files never get it, CBM DOS doesn't mark them either.          */
+    if (buf->recordlen == 0) {
+      res = f_fchmod(&buf->pvt.fat.fh, 0, AM_SYS);
+      if (res != FR_OK) {
+        parse_error(res, 0);
+        return 1;
+      }
+    }
   }
 
   res = f_close(&buf->pvt.fat.fh);
@@ -756,6 +766,12 @@ void fat_open_write(path_t *path, cbmdirent_t *dent, uint8_t type, buffer_t *buf
     buf->fptr = buf->pvt.fat.fh.fsize - buf->pvt.fat.headersize;
   } else
     res = create_file(path, dent, type, buf, 0);
+
+  /* Mark the file as unclosed until CLOSE, like the * of CBM DOS: the */
+  /* system attribute, which nothing else on a card uses. A file that   */
+  /* is never closed keeps it and is listed as *PRG, *SEQ and so on.   */
+  if (res == FR_OK)
+    res = f_fchmod(&buf->pvt.fat.fh, AM_SYS, AM_SYS);
 
   if (res != FR_OK) {
     parse_error(res,0);
@@ -994,8 +1010,12 @@ int8_t fat_readdir(dh_t *dh, cbmdirent_t *dent) {
   if (finfo.fattrib & AM_RDO)
     dent->typeflags |= FLAG_RO;
 
-  if (finfo.fattrib & (AM_HID|AM_SYS))
+  if (finfo.fattrib & AM_HID)
     dent->typeflags |= FLAG_HIDDEN;
+
+  /* System attribute: written but never closed, listed with a * */
+  if (finfo.fattrib & AM_SYS)
+    dent->typeflags |= FLAG_SPLAT;
 
   /* Cluster number */
   dent->pvt.fat.cluster = finfo.clust;

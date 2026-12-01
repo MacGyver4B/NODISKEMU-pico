@@ -2533,6 +2533,33 @@ FRESULT f_chmod (
 
 
 /*-----------------------------------------------------------------------*/
+/* Change the attributes of an open file (NODISKEMU addition)            */
+/*-----------------------------------------------------------------------*/
+/* Used to mark a file as unclosed (AM_SYS) while it is written: the     */
+/* entry goes to the card at once, so a file that was never closed       */
+/* (power loss, reset) keeps the mark.                                   */
+FRESULT f_fchmod (
+  FIL *fp,             /* Pointer to the open file object */
+  BYTE value,          /* Attribute bits */
+  BYTE mask            /* Attribute mask to change */
+)
+{
+  FATFS *fs = fp->fs;
+  FRESULT res = validate(fs);
+
+  if (res != FR_OK)
+    return res;
+  if (!move_fs_window(fs, fp->dir_sect))
+    return FR_RW_ERROR;
+  mask &= AM_RDO|AM_HID|AM_SYS|AM_ARC;
+  fp->dir_ptr[DIR_Attr] = (value & mask) | (fp->dir_ptr[DIR_Attr] & (BYTE)~mask);
+  return sync(fs);
+}
+
+
+
+
+/*-----------------------------------------------------------------------*/
 /* Change Timestamp                                                      */
 /*-----------------------------------------------------------------------*/
 #if _USE_UTIME
