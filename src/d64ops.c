@@ -1003,24 +1003,96 @@ static uint8_t get_next_sector(uint8_t part, uint8_t *track, uint8_t *sector) {
 }
 
 /**
+ * dir_walk_start - set up the loop detection for a directory
+ * @dh: directory handle, positioned on the first directory sector
+ *
+ * The CBM formats keep their directory on one track, so every sector of
+ * that track can be remembered in a small bitmap. A DNP directory may use
+ * any block of the image, there only Brent's cycle detection (a checkpoint
+ * that moves after 1, 2, 4, 8 ... steps) is used. It runs on all formats
+ * and also catches links that leave the directory track.
+ */
+static void dir_walk_start(dh_t *dh) {
+  memset(&dh->dir.d64.walk, 0, sizeof(dh->dir.d64.walk));
+  if ((partition[dh->part].imagetype & D64_TYPE_MASK) != D64_TYPE_DNP)
+    dh->dir.d64.walk.dirtrack = dh->dir.d64.track;
+  dh->dir.d64.walk.cp_track  = dh->dir.d64.track;
+  dh->dir.d64.walk.cp_sector = dh->dir.d64.sector;
+  dh->dir.d64.walk.power     = 1;
+  if (dh->dir.d64.walk.dirtrack != 0 && dh->dir.d64.sector < 40)
+    dh->dir.d64.walk.seen[dh->dir.d64.sector >> 3] |= 1 << (dh->dir.d64.sector & 7);
+}
+
+/**
+ * dir_walk_step - check the link to the next directory sector
+ * @dh    : directory handle
+ * @track : track of the link
+ * @sector: sector of the link
+ *
+ * Returns -1 if the link ends the directory, 2 if it leads back into the
+ * part of the directory that was read already (the error is set) and 0 if
+ * the directory goes on there.
+ */
+static int8_t dir_walk_step(dh_t *dh, uint8_t track, uint8_t sector) {
+  if (track == 0)
+    return -1;
+
+  if (dh->dir.d64.walk.dirtrack == track) {
+    /* Sector 0 of the directory track is the BAM or the header on all */
+    /* CBM formats, a link to it can only mean the end. A DNP (or later */
+    /* a D9060/D9090) may use sector 0 of any track for its directory.  */
+    if (sector == 0)
+      return -1;
+
+    if (sector < 40) {
+      uint8_t mask = 1 << (sector & 7);
+      if (dh->dir.d64.walk.seen[sector >> 3] & mask)
+        goto loop;
+      dh->dir.d64.walk.seen[sector >> 3] |= mask;
+    }
+  }
+
+  if (track  == dh->dir.d64.walk.cp_track &&
+      sector == dh->dir.d64.walk.cp_sector)
+    goto loop;
+
+  if (++dh->dir.d64.walk.steps == dh->dir.d64.walk.power) {
+    dh->dir.d64.walk.cp_track  = track;
+    dh->dir.d64.walk.cp_sector = sector;
+    dh->dir.d64.walk.steps     = 0;
+    if (dh->dir.d64.walk.power < 0x8000)
+      dh->dir.d64.walk.power <<= 1;
+  }
+  return 0;
+
+ loop:
+  set_error_ts(ERROR_ILLEGAL_TS_LINK, track, sector);
+  return 2;
+}
+
+/**
  * nextdirentry - read the next dir entry to ops_scratch
  * @dh: directory handle
  *
  * This function reads the next directory entry from the disk
- * into ops_scratch. Returns 1 if an error occured, -1 if there
- * are no more directory entries and 0 if successful. This
+ * into ops_scratch. Returns 1 if an error occured, 2 if the
+ * directory chain loops (error set as well), -1 if there are
+ * no more directory entries and 0 if successful. This
  * function will return every entry, even deleted ones.
  */
 static int8_t nextdirentry(dh_t *dh) {
   /* End of directory entries in this sector? */
   if (dh->dir.d64.entry == 8) {
+    int8_t res;
+
     /* Read link pointer */
     if (checked_read(dh->part, dh->dir.d64.track, dh->dir.d64.sector, ops_scratch, 2, ERROR_ILLEGAL_TS_LINK))
       return 1;
 
-    /* Final directory sector? */
-    if (ops_scratch[0] == 0)
-      return -1;
+    /* Final directory sector, or a link back into the directory? */
+    res = dir_walk_step(dh, ops_scratch[0], ops_scratch[1]);
+    if (res)
+      return res;
 
     dh->dir.d64.track  = ops_scratch[0];
     dh->dir.d64.sector = ops_scratch[1];
@@ -1393,6 +1465,7 @@ static uint8_t d64_opendir(dh_t *dh, path_t *path) {
     dh->dir.d64.track  = tmp[0];
     dh->dir.d64.sector = tmp[1];
   }
+  dir_walk_start(dh);
   return 0;
 }
 
@@ -1401,6 +1474,9 @@ static int8_t d64_readdir(dh_t *dh, cbmdirent_t *dent) {
 
   do {
     res = nextdirentry(dh);
+    if (res == 2)
+      /* The chain loops: the listing ends here, with the error set */
+      return -1;
     if (res)
       return res;
 
