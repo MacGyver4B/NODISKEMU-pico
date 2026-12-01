@@ -1976,7 +1976,7 @@ static void parse_user(void) {
     parse_block();
     break;
 
-  case '9':
+  case 9: /* UI / U9 */
     if (command_length == 2) {
       /* Soft-reset - just return the dos version */
       set_error(ERROR_DOSVERSION);
@@ -2005,9 +2005,15 @@ static void parse_user(void) {
     set_error(ERROR_DOSVERSION);
     break;
 
+  case 3: case 4: case 5: case 6: case 7: case 8:
+    /* UC..UH / U3..U8: start program in buffer at $0500, $0503 ... $050F */
+    run_loader(0x500 + 3 * (c - 3));
+    break;
+
   default:
-    /* start program in buffer */
-    run_loader(0x500 + 3 * (command_buffer[1] - '3'));
+    /* UK..UO and the like: CBM DOS jumps through a vector beyond its */
+    /* table there, which is no command - report an invalid command   */
+    set_error(ERROR_SYNTAX_UNABLE);
     break;
 
     break;
