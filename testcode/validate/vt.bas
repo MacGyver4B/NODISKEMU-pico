@@ -7,4 +7,4 @@
 70 goto20
 90 open4,11,4,"@:vlog,s,w":fori=1ton:print#4,r$(i):next:close4:close15:end
 100 data clean.d64,lost.d64,loop.d64,cross.d64,splatok.d64,splatbad.d64
-110 data twin.d64,dirloop.d64,clean.d80,clean.d81,x
+110 data twin.d64,dirloop.d64,clean.d80,clean.d81,art.d64,artsplat.d64,x
