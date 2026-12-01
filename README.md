@@ -610,6 +610,20 @@ Other important notes
 Reference of Disk Commands
 --------------------------
 
+### B-A/B-F ###
+
+        B-A: drive track sector
+        B-F: drive track sector
+
+Allocate or free a block in the BAM of a mounted image, as a Commodore
+drive does: B-A allocates the block if it is free, otherwise it
+allocates nothing and reports `65,NO BLOCK` with the next free block
+(later on the same track, then the following tracks), or
+`65,NO BLOCK,00,00` when the disk is full. B-F never reports an error.
+A FAT directory has no blocks to allocate: B-A reports
+`65,NO BLOCK,00,00` there, B-F does nothing.
+
+
 ### B-P ##
 
         B-P: channel position

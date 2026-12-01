@@ -794,6 +794,31 @@ static void parse_block(void) {
     buf->position = params[1];
     break;
 
+  case 'A':
+  case 'F': {
+    /* Block-Allocate / Block-Free: B-A drive,track,sector */
+    uint8_t bpart = current_part;
+
+    if (pcount < 3) {
+      set_error(ERROR_SYNTAX_UNKNOWN);
+      return;
+    }
+#ifdef CONFIG_MULTIDRIVE
+    if (md_active && params[0] < MD_DRIVES) {
+      uint8_t slot = md_drive_slot(params[0]);
+      if (slot != MD_NO_SLOT)
+        bpart = slot;
+    }
+#endif
+    if (partition[bpart].fop == &d64ops)
+      d64_block_command(bpart, params[1], params[2], *str == 'F');
+    else if (*str == 'A')
+      /* FAT has no blocks to allocate: "no block free", so a program */
+      /* stops before it writes; B-F never reports an error in CBM DOS */
+      set_error_ts(ERROR_NO_BLOCK, 0, 0);
+    break;
+  }
+
   default:
     set_error(ERROR_SYNTAX_UNABLE);
     return;

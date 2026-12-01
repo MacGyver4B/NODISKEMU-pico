@@ -835,6 +835,58 @@ static uint8_t free_sector(uint8_t part, uint8_t track, uint8_t sector) {
 }
 
 /**
+ * d64_block_command - B-A (allocate) and B-F (free) on a mounted image
+ * @part  : partition number
+ * @track : track number
+ * @sector: sector number
+ * @doFree: 1 for B-F, 0 for B-A
+ *
+ * As CBM DOS does it (BLKALC/BLKFRE, the same in all versions):
+ * B-F frees the block, also when it is free already. B-A allocates the
+ * block if it is free; otherwise it allocates nothing and reports
+ * 65,NO BLOCK with the next free block - later on the same track, then
+ * from sector 0 of the following tracks - or 65,NO BLOCK,00,00 when
+ * there is none. An impossible block gives 66. (The 1541 has a bug
+ * here that may allocate a whole track, see Inside Commodore DOS;
+ * the other drives and this code don't.)
+ */
+void d64_block_command(uint8_t part, uint8_t track, uint8_t sector, uint8_t doFree) {
+  uint8_t t, s;
+  int8_t  res;
+
+  if (track < 1 || track > get_param(part, LAST_TRACK) ||
+      sector >= sectors_per_track(part, track)) {
+    set_error_ts(ERROR_ILLEGAL_TS, track, sector);
+    return;
+  }
+
+  if (doFree) {
+    free_sector(part, track, sector);
+    return;
+  }
+
+  s = sector;
+  for (t = track; t <= get_param(part, LAST_TRACK) && t != 0; t++) {
+    for (; s < sectors_per_track(part, t); s++) {
+      res = is_free(part, t, s);
+      if (res < 0)
+        return;
+      if (res > 0) {
+        if (t == track && s == sector)
+          allocate_sector(part, t, s);
+        else
+          set_error_ts(ERROR_NO_BLOCK, t, s);
+        return;
+      }
+      if (s == 255)
+        break;
+    }
+    s = 0;
+  }
+  set_error_ts(ERROR_NO_BLOCK, 0, 0);
+}
+
+/**
  * get_first_sector - calculate the first sector for a new file
  * @part  : partition
  * @track : pointer to a variable holding the track
