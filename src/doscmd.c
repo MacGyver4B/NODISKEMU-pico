@@ -1236,9 +1236,18 @@ static void handle_memread(void) {
   FRESULT res;
   uint16_t address, check;
   magic_value_t *p;
+  uint16_t bytes;
 
-  if (command_length < 6)
+  if (command_length < 5)
     return;
+
+  /* CBM DOS (MEMRD): without a length one byte is read, a length of 0 */
+  /* is 256 (dex/beq). More than the error buffer holds is clamped.    */
+  bytes = (command_length == 5) ? 1 : command_buffer[5];
+  if (bytes == 0)
+    bytes = 256;
+  if (bytes > sizeof(error_buffer))
+    bytes = sizeof(error_buffer);
 
   address = command_buffer[3] + (command_buffer[4]<<8);
 
@@ -1277,11 +1286,6 @@ static void handle_memread(void) {
     if (res != FR_OK)
       goto use_internal;
 
-    /* Clamp maximum read length to buffer size */
-    uint8_t bytes = command_buffer[5];
-    if (bytes > sizeof(error_buffer))
-      bytes = sizeof(error_buffer);
-
     UINT bytesread;
     res = f_read(&romfile, error_buffer, bytes, &bytesread);
     if (res != FR_OK || bytesread != bytes)
@@ -1308,11 +1312,9 @@ static void handle_memread(void) {
     }
   }
 
-  /* possibly the host wants to read more bytes than error_buffer size */
-  /* we ignore this knowing that we return nonsense in this case       */
   buffers[ERRORBUFFER_IDX].data     = error_buffer;
   buffers[ERRORBUFFER_IDX].position = 0;
-  buffers[ERRORBUFFER_IDX].lastused = command_buffer[5]-1;
+  buffers[ERRORBUFFER_IDX].lastused = bytes-1;
 }
 
 /* --- M-W --- */
