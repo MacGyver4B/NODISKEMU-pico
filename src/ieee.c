@@ -1063,6 +1063,32 @@ static void ximg_dataphase(void) {
 #endif
 
 
+/* Maximum time to wait for the controller during the command (ATN) phase.
+ * A Commodore controller finishes a command byte within microseconds, so
+ * this only triggers if the controller is gone, e.g. a PET that crashes
+ * while holding ATN, a line held low by a faulty device, or a PET switched
+ * off while the drive is powered externally (all bus lines then read low).
+ * Without it the main loop could be stuck forever, freezing buttons, LCD
+ * and card-change handling. The data phase is deliberately left without
+ * timeout: BASIC may keep a listener addressed for a long time (e.g. CMD).
+ * From abzman/NODISKEMU (3eb8684, idea from the PETdisk MAX firmware).  */
+#define IEEE_CMD_TIMEOUT_TICKS  MS_TO_TICKS(250)
+
+/* wait for the end of the ATN cycle; false if IFC or the timeout hit */
+static bool ieee488_WaitAtnHigh(void) {
+  tick_t timeout = getticks() + IEEE_CMD_TIMEOUT_TICKS;
+
+  while (!ieee488_ATN()) {
+    if (ieee488_CheckIFC())
+      return false;
+    if (time_after(getticks(), timeout)) {
+      ieee488_BusIdle();
+      return false;
+    }
+  }
+  return true;
+}
+
 void handle_ieee488(void) {
   uint8_t cmd, cmd3, cmd4;              // Received IEEE-488 command byte
   uint8_t Device;                       // device number from cmd byte
@@ -1087,6 +1113,7 @@ void handle_ieee488(void) {
   // release NRFD.
 
   for (;;) {
+    tick_t timeout;
 
     // Fetch all commands sent in the same ATN-low-cycle
 
@@ -1119,10 +1146,12 @@ void handle_ieee488(void) {
     ieee488_SetNRFD(1);                   // Say ready for data
     if (ieee488_TE75160 != TE_LISTEN) ieee488_DataListen();
 
+    timeout = getticks() + IEEE_CMD_TIMEOUT_TICKS;
     while (ieee488_DAV()) {               // Wait for DAV low
       if (ieee488_ATN_received ||         // new ATN cycle?
           ieee488_ATN()        ||         // ATN cycle aborted?
-          ieee488_CheckIFC())             // interface clear?
+          ieee488_CheckIFC()   ||         // interface clear?
+          time_after(getticks(), timeout))// controller gone?
       {
          // Bus Idle if we're neither listener nor talker - but not when a
          // new ATN cycle has started, its acknowledge must stay on the bus
@@ -1145,11 +1174,16 @@ void handle_ieee488(void) {
     ieee488_SetNRFD(0);                   // Say not ready for data
     cmd = ieee488_Data();
     ieee488_SetNDAC(1);                   // Say data accepted
+    timeout = getticks() + IEEE_CMD_TIMEOUT_TICKS;
     while (!ieee488_DAV()) {              // Wait for DAV high
       if (ieee488_ATN_received ||         // new ATN cycle?
           ieee488_CheckIFC())             // interface clear?
       {
          return;
+      }
+      if (time_after(getticks(), timeout)) { // controller gone?
+        ieee488_BusIdle();
+        return;
       }
       // ATN cycle aborted? Only if DAV is still low: an interrupt (the
       // timer ISR takes about 38 us) can delay this loop until the
@@ -1204,8 +1238,8 @@ void handle_ieee488(void) {
         relay_close(sa);
         continue;
       }
-      while (!ieee488_ATN())              // ATN-Ende abwarten
-        if (ieee488_CheckIFC()) return;
+      if (!ieee488_WaitAtnHigh())         // end of the ATN cycle (IFC, timeout)
+        return;
       if (relay_role == RL_LISTEN) {
         if (cmd4 == IEEE_OPEN) relay_open_begin(sa);
         else                   relay_data_begin(sa);
@@ -1227,8 +1261,8 @@ void handle_ieee488(void) {
 #ifdef CONFIG_XIMG
       if (ximg_go) {                      // M-E to the armed floppy: go
         ximg_go = false;
-        while (!ieee488_ATN())            // wait for the end of the ATN cycle
-          if (ieee488_CheckIFC()) return;
+        if (!ieee488_WaitAtnHigh())         // end of the ATN cycle (IFC, timeout)
+          return;
         ximg_dataphase();
         return;
       }
@@ -1269,7 +1303,8 @@ void handle_ieee488(void) {
     } else if (cmd4 == IEEE_SECONDARY) {  // DATA
       if (!prim_us && !(sniff_dev && sa == 15))
         continue;                         // another device's: next command
-      while (!ieee488_ATN());             // Wait for ATN high
+      if (!ieee488_WaitAtnHigh())         // Wait for ATN high (IFC, timeout)
+        return;
       if (ieee488_ListenActive) {
         printf("DTA L %d\r\n", sa);
         ieee488_ListenLoop(LL_RECEIVE, sa);
@@ -1296,8 +1331,8 @@ void handle_ieee488(void) {
         }
       }
     } else if (cmd4 == IEEE_OPEN) {       // OPEN
-      while (!ieee488_ATN())              // Wait for ATN high
-        if (ieee488_CheckIFC()) return;
+      if (!ieee488_WaitAtnHigh())         // Wait for ATN high (IFC, timeout)
+        return;
       if (ieee488_ListenActive) {
         printf("OPN %d\r\n", sa);
         open_active = true;
