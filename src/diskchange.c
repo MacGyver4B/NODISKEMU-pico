@@ -239,12 +239,12 @@ static uint8_t create_changelist(path_t *path, uint8_t *filename) {
   uint8_t found = 0;
 
   /* open directory */
-  res = l_opendir(partition[path->part].fatfs, path->dir.fat, &dh);
+  res = l_opendir(part_fatfs(path->part), path->dir.fat, &dh);
   if (res != FR_OK)
     return 0;
 
   /* open file */
-  res = f_open(partition[path->part].fatfs, &fh, filename, FA_WRITE | FA_CREATE_ALWAYS);
+  res = f_open(part_fatfs(path->part), &fh, filename, FA_WRITE | FA_CREATE_ALWAYS);
   if (res != FR_OK)
     return 0;
 
@@ -265,7 +265,8 @@ static uint8_t create_changelist(path_t *path, uint8_t *filename) {
         /* write the name of disk image to file */
         found = 1;
 
-        if (ops_scratch[0] != 0)
+        /* the name as listed: long names only up to 20 characters */
+        if (ops_scratch[0] != 0 && ustrlen(ops_scratch) <= CBM_NAME_LENGTH+4)
           name = ops_scratch;
         else
           name = finfo.fname;
@@ -307,8 +308,8 @@ static void set_changelist_internal(path_t *path, uint8_t *filename, uint8_t at_
     return;
 
   /* Open a new swaplist */
-  partition[path->part].fatfs->curr_dir = path->dir.fat;
-  res = f_open(partition[path->part].fatfs, &swaplist, filename, FA_READ | FA_OPEN_EXISTING);
+  part_fatfs(path->part)->curr_dir = path->dir.fat;
+  res = f_open(part_fatfs(path->part), &swaplist, filename, FA_READ | FA_OPEN_EXISTING);
   if (res != FR_OK) {
     parse_error(res,1);
     return;

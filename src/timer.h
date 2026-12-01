@@ -68,13 +68,10 @@ static inline tick_t getticks(void) {
  * wouldn't care). Gcc is currently neither.
  * (">=0" refers to the time_after_eq macro which wasn't copied)
  */
-/* Die Differenz muss in tick_t-Breite gebildet und erst dann als
- * vorzeichenbehaftet gelesen werden. Frueher wurden a und b einzeln nach
- * stick_t gewandelt und dann in int (16 Bit -> 32 Bit) subtrahiert: Auf dem
- * AVR (16-Bit-Ticks) lag ein Zeitlimit, das ueber Tick 32767 reichte, damit
- * sofort als abgelaufen. 1 s lang alle 655 s (ab 326,7 s nach dem Start)
- * meldete z. B. jeder SD-Befehl einen Timeout - die Karte war danach weg
- * (74 DRIVE NOT READY). */
+/* Take the difference in tick_t width first and only then read it as
+ * signed. Casting a and b to stick_t separately is only correct where int
+ * is as wide as tick_t (AVR); with 16-bit ticks and a 32-bit int (RP2350)
+ * a limit beyond tick 32767 looked expired at once. */
 #define time_after(a,b)         \
          ((stick_t)((tick_t)(b) - (tick_t)(a)) < 0)
 #define time_before(a,b)        time_after(b,a)

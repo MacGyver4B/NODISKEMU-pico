@@ -704,8 +704,8 @@ void fat_open_read(path_t *path, cbmdirent_t *dent, buffer_t *buf) {
   else
     name = dent->name;
 
-  partition[path->part].fatfs->curr_dir = path->dir.fat;
-  res = f_open(partition[path->part].fatfs,&buf->pvt.fat.fh, name, FA_READ | FA_OPEN_EXISTING);
+  part_fatfs(path->part)->curr_dir = path->dir.fat;
+  res = f_open(part_fatfs(path->part),&buf->pvt.fat.fh, name, FA_READ | FA_OPEN_EXISTING);
   if (res != FR_OK) {
     parse_error(res,1);
     return;
@@ -752,9 +752,9 @@ FRESULT create_file(path_t *path, cbmdirent_t *dent, uint8_t type, buffer_t *buf
   x00ext = build_name(ops_scratch, type);
   name = ops_scratch;
 
-  partition[path->part].fatfs->curr_dir = path->dir.fat;
+  part_fatfs(path->part)->curr_dir = path->dir.fat;
 
-  res = f_open(partition[path->part].fatfs, &buf->pvt.fat.fh,
+  res = f_open(part_fatfs(path->part), &buf->pvt.fat.fh,
                name, FA_WRITE | FA_CREATE_NEW | (recordlen ? FA_READ : 0));
   while (x00ext != NULL && res == FR_EXIST) {
     /* File exists, increment extension */
@@ -766,7 +766,7 @@ FRESULT create_file(path_t *path, cbmdirent_t *dent, uint8_t type, buffer_t *buf
         break;
     }
 
-    res = f_open(partition[path->part].fatfs, &buf->pvt.fat.fh,
+    res = f_open(part_fatfs(path->part), &buf->pvt.fat.fh,
                  name, FA_WRITE | FA_CREATE_NEW | (recordlen ? FA_READ : 0));
   }
 
@@ -814,8 +814,8 @@ void fat_open_write(path_t *path, cbmdirent_t *dent, uint8_t type, buffer_t *buf
   FRESULT res;
 
   if (append) {
-    partition[path->part].fatfs->curr_dir = path->dir.fat;
-    res = f_open(partition[path->part].fatfs, &buf->pvt.fat.fh, dent->pvt.fat.realname, FA_WRITE | FA_OPEN_EXISTING);
+    part_fatfs(path->part)->curr_dir = path->dir.fat;
+    res = f_open(part_fatfs(path->part), &buf->pvt.fat.fh, dent->pvt.fat.realname, FA_WRITE | FA_OPEN_EXISTING);
     if (dent->opstype == OPSTYPE_FAT_X00)
       /* It's a [PSUR]00 file */
       buf->pvt.fat.headersize = P00_HEADER_SIZE;
@@ -869,8 +869,8 @@ void fat_open_rel(path_t *path, cbmdirent_t *dent, buffer_t *buf, uint8_t length
     bytesread = 1;
     ops_scratch[0] = length;
   } else {
-    partition[path->part].fatfs->curr_dir = path->dir.fat;
-    res = f_open(partition[path->part].fatfs, &buf->pvt.fat.fh, dent->pvt.fat.realname, FA_WRITE | FA_READ | FA_OPEN_EXISTING);
+    part_fatfs(path->part)->curr_dir = path->dir.fat;
+    res = f_open(part_fatfs(path->part), &buf->pvt.fat.fh, dent->pvt.fat.realname, FA_WRITE | FA_READ | FA_OPEN_EXISTING);
     if (res == FR_OK) {
       if (dent->opstype == OPSTYPE_FAT_X00) {
         res = f_lseek(&buf->pvt.fat.fh, P00_RECORDLEN_OFFSET);
@@ -912,7 +912,7 @@ void fat_open_rel(path_t *path, cbmdirent_t *dent, buffer_t *buf, uint8_t length
 uint8_t fat_opendir(dh_t *dh, path_t *path) {
   FRESULT res;
 
-  res = l_opendir(partition[path->part].fatfs, path->dir.fat, &dh->dir.fat);
+  res = l_opendir(part_fatfs(path->part), path->dir.fat, &dh->dir.fat);
   dh->part = path->part;
   if (res != FR_OK) {
     parse_error(res,1);
@@ -988,7 +988,7 @@ int8_t fat_readdir(dh_t *dh, cbmdirent_t *dent) {
         /* read name from file */
         UINT bytesread;
 
-        res = l_opencluster(partition[dh->part].fatfs, &partition[dh->part].imagehandle, finfo.clust);
+        res = l_opencluster(part_fatfs(dh->part), &partition[dh->part].imagehandle, finfo.clust);
         if (res != FR_OK)
           goto notp00;
 
@@ -1115,8 +1115,8 @@ uint8_t fat_delete(path_t *path, cbmdirent_t *dent) {
     name = dent->name;
     pet2asc(name);
   }
-  partition[path->part].fatfs->curr_dir = path->dir.fat;
-  res = f_unlink(partition[path->part].fatfs, name);
+  part_fatfs(path->part)->curr_dir = path->dir.fat;
+  res = f_unlink(part_fatfs(path->part), name);
 
   update_leds();
 
@@ -1144,7 +1144,7 @@ uint8_t fat_delete(path_t *path, cbmdirent_t *dent) {
 uint8_t fat_chdir(path_t *path, cbmdirent_t *dent) {
   FRESULT res;
 
-  partition[path->part].fatfs->curr_dir = path->dir.fat;
+  part_fatfs(path->part)->curr_dir = path->dir.fat;
 
   /* A NULL dirent (left arrow) moves one directory up */
   if (dent == NULL) {
@@ -1158,7 +1158,7 @@ uint8_t fat_chdir(path_t *path, cbmdirent_t *dent) {
     ops_scratch[1] = '.';
     ops_scratch[2] = 0;
 
-    res = f_stat(partition[path->part].fatfs, ops_scratch, &finfo);
+    res = f_stat(part_fatfs(path->part), ops_scratch, &finfo);
     if (res != FR_OK) {
       parse_error(res,1);
       return 1;
@@ -1183,13 +1183,13 @@ uint8_t fat_chdir(path_t *path, cbmdirent_t *dent) {
       /* D64 mount request */
       free_multiple_buffers(FMB_DEV_USER_CLEAN);
       /* Open image file */
-      res = f_open(partition[path->part].fatfs,
+      res = f_open(part_fatfs(path->part),
                    &partition[path->part].imagehandle,
                    dent->pvt.fat.realname, FA_OPEN_EXISTING|FA_READ|FA_WRITE);
 
       /* Try to open read-only if medium or file is read-only */
       if (res == FR_DENIED || res == FR_WRITE_PROTECTED)
-        res = f_open(partition[path->part].fatfs,
+        res = f_open(part_fatfs(path->part),
                      &partition[path->part].imagehandle,
                      dent->pvt.fat.realname, FA_OPEN_EXISTING|FA_READ);
 
@@ -1212,9 +1212,9 @@ uint8_t fat_chdir(path_t *path, cbmdirent_t *dent) {
 void fat_mkdir(path_t *path, uint8_t *dirname) {
   FRESULT res;
 
-  partition[path->part].fatfs->curr_dir = path->dir.fat;
+  part_fatfs(path->part)->curr_dir = path->dir.fat;
   pet2asc(dirname);
-  res = f_mkdir(partition[path->part].fatfs, dirname);
+  res = f_mkdir(part_fatfs(path->part), dirname);
   parse_error(res,0);
 }
 
@@ -1235,7 +1235,7 @@ static uint8_t fat_getvolumename(uint8_t part, uint8_t *label) {
   finfo.lfn = NULL;
   memset(label, 0, CBM_NAME_LENGTH+1);
 
-  res = l_opendir(partition[part].fatfs, 0, &dh);
+  res = l_opendir(part_fatfs(part), 0, &dh);
 
   if (res != FR_OK) {
     parse_error(res,0);
@@ -1280,7 +1280,7 @@ uint8_t fat_getdirlabel(path_t *path, uint8_t *label) {
   finfo.lfn = ops_scratch;
   memset(label, ' ', CBM_NAME_LENGTH);
 
-  res = l_opendir(partition[path->part].fatfs, path->dir.fat, &dh);
+  res = l_opendir(part_fatfs(path->part), path->dir.fat, &dh);
   if (res != FR_OK)
     goto gl_error;
 
@@ -1290,13 +1290,14 @@ uint8_t fat_getdirlabel(path_t *path, uint8_t *label) {
       break;
     }
     if(finfo.fname[0] == '.' && finfo.fname[1] == '.' && finfo.fname[2] == 0) {
-      if((res = l_opendir(partition[path->part].fatfs,finfo.clust,&dh)) != FR_OK) // open .. dir.
+      if((res = l_opendir(part_fatfs(path->part),finfo.clust,&dh)) != FR_OK) // open .. dir.
         break;
       while ((res = f_readdir(&dh, &finfo)) == FR_OK) {
         if(finfo.fname[0] == '\0')
           break;
         if (finfo.clust == path->dir.fat) {
-          if(!*name)
+          /* long names as in directory listings: up to 20 characters */
+          if(!*name || ustrlen(name) > CBM_NAME_LENGTH+4)
             name = finfo.fname;
           else
             asc2pet(name);
@@ -1307,8 +1308,11 @@ uint8_t fat_getdirlabel(path_t *path, uint8_t *label) {
     }
   }
 
-  if (*name)
-    memcpy(label, name, ustrlen(name));
+  /* the label has CBM_NAME_LENGTH characters, a long name may be longer */
+  if (*name) {
+    uint8_t len = ustrlen(name);
+    memcpy(label, name, len > CBM_NAME_LENGTH ? CBM_NAME_LENGTH : len);
+  }
 
   if (res == FR_OK)
     return 0;
@@ -1328,7 +1332,7 @@ gl_error:
  * Always returns 0 for success.
  */
 uint8_t fat_getid(path_t *path, uint8_t *id) {
-  switch (partition[path->part].fatfs->fs_type) {
+  switch (part_fatfs(path->part)->fs_type) {
   case FS_FAT12:
     *id++ = '1';
     *id++ = '2';
@@ -1353,7 +1357,7 @@ uint8_t fat_getid(path_t *path, uint8_t *id) {
 
 /* Returns the number of free blocks */
 uint16_t fat_freeblocks(uint8_t part) {
-  FATFS *fs = partition[part].fatfs;
+  FATFS *fs = part_fatfs(part);
   DWORD clusters;
 
   if (l_getfree(fs, NULLSTRING, &clusters, 65535) == FR_OK) {
@@ -1397,7 +1401,7 @@ static void fat_readwrite_sector(buffer_t *buf, uint8_t part,
 
   /* since this is fatops, the imagehandle is currently unused       */
   /* (saves a noticable chunk of stack compared to a local variable) */
-  res = f_open(partition[part].fatfs,
+  res = f_open(part_fatfs(part),
                &partition[part].imagehandle,
                (const UCHAR *)BOOTSECTOR_FILE,
                mode);
@@ -1462,13 +1466,13 @@ void fat_rename(path_t *path, cbmdirent_t *dent, uint8_t *newname) {
   FRESULT res;
   UINT byteswritten;
 
-  partition[path->part].fatfs->curr_dir = path->dir.fat;
+  part_fatfs(path->part)->curr_dir = path->dir.fat;
 
   if (dent->opstype == OPSTYPE_FAT_X00) {
     /* [PSUR]00 rename, just change the internal file name */
     p00cache_invalidate();
 
-    res = f_open(partition[path->part].fatfs, &partition[path->part].imagehandle,
+    res = f_open(part_fatfs(path->part), &partition[path->part].imagehandle,
                  dent->pvt.fat.realname, FA_WRITE|FA_OPEN_EXISTING);
     if (res != FR_OK) {
       parse_error(res,0);
@@ -1502,7 +1506,7 @@ void fat_rename(path_t *path, cbmdirent_t *dent, uint8_t *newname) {
       /* Keep type extension */
       ustrcpy(ops_scratch, newname);
       build_name(ops_scratch, dent->typeflags & TYPE_MASK);
-      res = f_rename(partition[path->part].fatfs, dent->pvt.fat.realname, ops_scratch);
+      res = f_rename(part_fatfs(path->part), dent->pvt.fat.realname, ops_scratch);
       if (res != FR_OK)
         parse_error(res, 0);
       break;
@@ -1511,7 +1515,7 @@ void fat_rename(path_t *path, cbmdirent_t *dent, uint8_t *newname) {
       /* Normal rename */
       pet2asc(dent->name);
       pet2asc(newname);
-      res = f_rename(partition[path->part].fatfs, dent->name, newname);
+      res = f_rename(part_fatfs(path->part), dent->name, newname);
       if (res != FR_OK)
         parse_error(res, 0);
       break;
@@ -1531,9 +1535,11 @@ void fatops_init(uint8_t preserve_path) {
   FRESULT res;
   uint8_t realdrive,drive,part;
 
+#ifdef CONFIG_MULTIDRIVE
   /* Legacy mode: every partition gets its own volume structure */
   for (part = 0; part < CONFIG_MAX_PARTITIONS; part++)
     partition[part].fatfs = &fatvol[part < CONFIG_MAX_VOLUMES ? part : 0];
+#endif
 
   max_part = 0;
   drive = 0;
@@ -1543,7 +1549,7 @@ void fatops_init(uint8_t preserve_path) {
 
     /* Map drive numbers in just one place */
     realdrive = map_drive(drive);
-    res=f_mount((realdrive * 16) + part, partition[max_part].fatfs);
+    res=f_mount((realdrive * 16) + part, part_fatfs(max_part));
 
     if (!preserve_path)
       partition[max_part].current_dir.fat = 0;

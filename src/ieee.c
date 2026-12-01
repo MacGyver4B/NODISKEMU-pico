@@ -676,7 +676,12 @@ void ieee488_TalkLoop(uint8_t sa) {
       }
       ieee488_SetDAV(0);                // Say data valid
 
-      // Wait for NRFD low, NDAC must stay low
+      // Wait for NRFD low, NDAC must stay low.
+      // A listener pulls NRFD low before it releases NDAC. NDAC high is
+      // only an error if NRFD is still high when read again afterwards:
+      // an interrupt between the two reads (the timer interrupt takes
+      // about 40 us) otherwise makes an accepted byte look like an
+      // error, the transfer is aborted and the computer hangs at LOADING.
       while (ieee488_NRFD()) {
         if ((ieee488_NDAC() && ieee488_NRFD()) || ieee488_ATN_received) {
           ieee488_SetDAV(1);
@@ -1329,6 +1334,7 @@ void handle_ieee488(void) {
             free_buffer(buf);
           }
         }
+        d64_bam_commit();
       }
     } else if (cmd4 == IEEE_OPEN) {       // OPEN
       if (!ieee488_WaitAtnHigh())         // Wait for ATN high (IFC, timeout)
