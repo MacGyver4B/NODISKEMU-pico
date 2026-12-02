@@ -19,9 +19,14 @@
 #include <string.h>
 #include "ximg.h"
 
+#ifdef __AVR__
 #  include <avr/pgmspace.h>
 #  define XIMG_PROGMEM PROGMEM
 #  define XIMG_ROMBYTE(p) pgm_read_byte(p)
+#else
+#  define XIMG_PROGMEM
+#  define XIMG_ROMBYTE(p) (*(p))
+#endif
 #include "ximg_drive.h"
 
 #define CH_BUF 2                /* direct access channel "#" */

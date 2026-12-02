@@ -34,8 +34,12 @@
 
 #include "config.h"
 
+#ifdef __AVR__
 #include <avr/io.h>
 #include <avr/pgmspace.h>
+#else
+#include "progmem.h"
+#endif
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -132,6 +136,7 @@ static inline void ieee488_SetNDAC(bool x);
 static inline void ieee488_SetNRFD(bool x);
 
 
+#ifndef HAVE_ARCH_IEEE_LL
 /* --------------------------------------------------------------------------------------
    IFC handling
 
@@ -415,6 +420,15 @@ static inline void ieee488_InitAtnInterrupt(void) {
 }
 
 
+#else /* HAVE_ARCH_IEEE_LL: Leitungszugriffe aus arch-config.h */
+
+static inline bool ieee488_CheckIFC(void) {
+  if (ieee488_IFC()) return false;
+  ieee488_IFCreceived = true;
+  return true;
+}
+
+#endif /* HAVE_ARCH_IEEE_LL */
 
 // TE=0: listen mode, TE=1: talk mode
 volatile bool ieee488_TE75160; // bus driver for data lines
@@ -469,8 +483,10 @@ void ieee488_Init(void) {
   device_address = device_hw_address();
   ieee488_InitDC();
   ieee488_SetDC(DC_DEVICE);
+#ifndef HAVE_ARCH_IEEE_LL
   IEEE_DDR_TE  |= _BV(IEEE_PIN_TE);             // TE  as output
   IEEE_DDR_ATN &= ~_BV(IEEE_PIN_ATN);           // ATN as input
+#endif
   ieee488_DataListen();
   ieee488_CtrlPortsListen();
   ieee488_BusIdle();

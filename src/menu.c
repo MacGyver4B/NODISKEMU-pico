@@ -103,7 +103,7 @@ static entry_t *browser_entry(uint16_t index) {
   return (entry_t *)(block->data + index * sizeof(entry_t));
 }
 
-#if CONFIG_HARDWARE_VARIANT == HW_PETSDPLUS && LCD_COLS >= 8 && LCD_LINES >= 4
+#if (CONFIG_HARDWARE_VARIANT == HW_PETSDPLUS || defined(PSD2_BOARD_DIP40)) && LCD_COLS >= 8 && LCD_LINES >= 4
 /* "SD", 20x16 pixels in a 4x2 arrangement: slots 0..3 above 4..7.
  * "pet" on the baseline and the superscript plus use normal ROM glyphs.
  */
@@ -830,7 +830,7 @@ void lcd_draw_screen(uint16_t screen) {
 
   switch (screen) {
   case SCRN_SPLASH:
-#if CONFIG_HARDWARE_VARIANT == HW_PETSDPLUS && LCD_COLS >= 8 && LCD_LINES >= 4
+#if (CONFIG_HARDWARE_VARIANT == HW_PETSDPLUS || defined(PSD2_BOARD_DIP40)) && LCD_COLS >= 8 && LCD_LINES >= 4
     lcd_load_custom_chars_P(&petsd_logo[0][0]);
     memset(lcd_glyph_id, 0, sizeof(lcd_glyph_id));  /* logo overwrote them */
     lcd_locate((LCD_COLS - 8) / 2 + 3, 0);
@@ -1460,7 +1460,11 @@ static void rom_menu_main(uint8_t y) {
  * a second, its full name scrolls through the name field of that line.
  * On the AVR, names longer than LCD_LNAME_MAX keep their end (with the
  * extension); the start is what the shortened name shows anyway. */
+#ifdef __AVR__
 #  define LCD_LNAME_MAX 40              /* RAM is short on the AVR */
+#else
+#  define LCD_LNAME_MAX _MAX_LFN_LENGTH /* Pico: the whole name */
+#endif
 #define LCD_LNAME_WAIT MS_TO_TICKS(1000)
 
 static struct {

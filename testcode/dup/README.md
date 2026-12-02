@@ -68,3 +68,18 @@ Result 2026-12-02, all as expected:
     READ 9.1:SEQ1 hello 0
     READ 10.0:SEQ1 hello 0
     DEV9 C1=0:PROG1 63 FILE EXISTS
+
+## petSD2 (Pico, psd2sim)
+
+dt, ct and cf run on the Pico firmware (psd2sim, 256 MB FAT32 card) with
+device 12 instead of 9 (`sed 's/9\.\([01]\)/12.\1/g'`, `open16,12`) and
+PETSD2.CFG `11:0 = /`, `12:0 = /a.d64`, `12:1 = /b.d64`, `10:0 = /c.d80`:
+on the petSD2, address 9 is the IEC relay (`relay_ieee_unit`), which
+takes precedence over device 9 lines of PETSD2.CFG. Result 2026-12-02:
+all lines as on the petSD+ (above), except the count of "$" on the card
+root (8 instead of 7: the petSD2 keeps PETSD2.EEP there) and 99.66% free.
+The duplicated image was byte-identical.
+
+Since 2026-12-02 (later) a device of PETSD2.CFG at the relay address
+takes precedence over the IEC relay: dt.bas with device 9 runs on the
+petSD2 unchanged, all lines as on the petSD+.
