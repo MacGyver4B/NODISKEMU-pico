@@ -109,7 +109,7 @@ static uint8_t tolower_pet(uint8_t c) {
 uint8_t parse_partition(uint8_t **buf) {
   uint8_t part=0;
 #ifdef CONFIG_MULTIDRIVE
-  uint8_t digits=0;
+  uint8_t digits=0, dev=MD_NO_DEVICE;
 #endif
 
 #ifdef CONFIG_HAVE_EEPROMFS
@@ -123,6 +123,9 @@ uint8_t parse_partition(uint8_t **buf) {
   }
 #endif
 
+#ifdef CONFIG_MULTIDRIVE
+ again:
+#endif
   while (isdigit(**buf) || **buf == ' ' || **buf == '@') {
     if(isdigit(**buf)) {
       part=part*10+(**buf-'0');
@@ -135,27 +138,21 @@ uint8_t parse_partition(uint8_t **buf) {
 
 #ifdef CONFIG_MULTIDRIVE
   if (md_active) {
-    /* device.drive (e.g. 11.0 or 8.1): a drive of any device this unit
-       answers as, so C, LOAD, OPEN, $, S, R ... reach every drive */
-    if (digits && **buf == '.' && isdigit((*buf)[1])) {
-      uint8_t drive = 0, dev = md_find(part);
-
+    /* address.drive (11.0, 8.1): a drive of any address of this unit */
+    if (digits && dev == MD_NO_DEVICE && **buf == '.') {
       (*buf)++;
-      while (isdigit(**buf)) {
-        drive = drive * 10 + (**buf - '0');
-        (*buf)++;
-      }
-      md_drive_given = 1;
-      md_drive_req   = drive;
+      dev = md_find(part);
       if (dev == MD_NO_DEVICE)
-        return MD_NO_SLOT;
-      return md_dev_drive_slot(dev, drive);
+        dev = MD_MAX_DEVICES;           /* unknown: no slot, but parsed */
+      part = 0;
+      digits = 0;
+      goto again;
     }
     md_drive_given = digits;
     md_drive_req   = part;
-    if (!digits)
-      return current_part;
-    return md_drive_slot(part);
+    if (dev == MD_NO_DEVICE)
+      return digits ? md_drive_slot(part) : current_part;
+    return digits ? md_dev_drive_slot(dev, part) : MD_NO_SLOT;
   }
 #endif
 
