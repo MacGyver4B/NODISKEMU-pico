@@ -545,6 +545,25 @@ static void load_directory(uint8_t secondary) {
     }
   }
 
+#ifdef CONFIG_MULTIDRIVE
+  /* "$11.0" like "$1": a drive of another device, without a colon */
+  if (md_active && isdigit(command_buffer[pos])) {
+    uint8_t *p = command_buffer + pos;
+    while (isdigit(*p))
+      p++;
+    if (*p == '.' && isdigit(p[1])) {
+      p++;
+      while (isdigit(*p))
+        p++;
+      if (*p == 0 && command_length < CONFIG_COMMAND_BUFFER_SIZE - 1) {
+        *p = ':';
+        p[1] = 0;
+        command_length++;
+      }
+    }
+  }
+#endif
+
   if (command_buffer[pos]) { /* do we have a path to scan? */
     if (command_length > 2) {
       /* Parse the name pattern */
