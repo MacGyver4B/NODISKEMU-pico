@@ -546,16 +546,12 @@ static void load_directory(uint8_t secondary) {
   }
 
 #ifdef CONFIG_MULTIDRIVE
-  /* "$11.0" like "$1": a drive of another device, without a colon */
-  if (md_active && isdigit(command_buffer[pos])) {
+  /* "$11.0" like "$1": the drive alone, parse_path wants the colon */
+  {
     uint8_t *p = command_buffer + pos;
-    while (isdigit(*p))
-      p++;
-    if (*p == '.' && isdigit(p[1])) {
-      p++;
-      while (isdigit(*p))
-        p++;
-      if (*p == 0 && command_length < CONFIG_COMMAND_BUFFER_SIZE - 1) {
+    if (md_active && ustrchr(p, '.')) {
+      parse_partition(&p);
+      if (*p == 0) {
         *p = ':';
         p[1] = 0;
         command_length++;

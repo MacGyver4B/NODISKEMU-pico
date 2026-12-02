@@ -134,16 +134,7 @@ uint8_t md_browse_select(void);
 /* drive 0. md_is_dual() stays false, so "$" and loading without a    */
 /* drive number still only use drive 0 and nothing is listed twice.   */
 /* While md_drive_exact is set (CD, N) there is no such fallback.     */
-static inline uint8_t md_dev_drive_slot(uint8_t dev, uint8_t drive) {
-  uint8_t slot;
-
-  if (drive >= MD_DRIVES)
-    return MD_NO_SLOT;
-  slot = md_dev[dev].slot[drive];
-  if (slot == MD_NO_SLOT && drive == 1 && !md_drive_exact)
-    slot = md_dev[dev].slot[0];
-  return slot;
-}
+uint8_t md_dev_drive_slot(uint8_t dev, uint8_t drive);
 
 static inline uint8_t md_drive_slot(uint8_t drive) {
   return md_dev_drive_slot(md_cur, drive);

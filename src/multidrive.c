@@ -93,6 +93,18 @@ uint8_t md_slot_drive(uint8_t part) {
  * Returns the index of the device in md_dev or MD_NO_DEVICE.
  * Without a configuration only device_address is used.
  */
+/* Partition index of drive 0/1 of device dev (see md_drive_slot) */
+uint8_t md_dev_drive_slot(uint8_t dev, uint8_t drive) {
+  uint8_t slot;
+
+  if (dev >= MD_MAX_DEVICES || drive >= MD_DRIVES)
+    return MD_NO_SLOT;
+  slot = md_dev[dev].slot[drive];
+  if (slot == MD_NO_SLOT && drive == 1 && !md_drive_exact)
+    slot = md_dev[dev].slot[0];
+  return slot;
+}
+
 uint8_t md_find(uint8_t addr) {
   uint8_t i;
 
