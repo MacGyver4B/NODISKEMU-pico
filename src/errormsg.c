@@ -50,7 +50,14 @@ uint8_t current_error_sector;
 uint8_t error_buffer[CONFIG_ERROR_BUFFER_SIZE];
 
 /// Version number string, will be added to message 73
-const char PROGMEM versionstr[] = "NODISKEMU V" VERSION;
+/* name in the version message (73) and on the start screen; the error
+   channel gets it in capitals (unshifted PETSCII, readable in both modes
+   of the PET), the LCD as written. Set by the build: PETSD2A V (petSD+,
+   CONFIG_PRODUCT_NAME), PETSD2P V (Pico). */
+#ifndef PRODUCT_NAME
+#  define PRODUCT_NAME "NODISKEMU V"
+#endif
+const char PROGMEM versionstr[] = PRODUCT_NAME VERSION;
 
 /// Long version string, used for message 9
 const char PROGMEM longverstr[] = LONGVERSION;
@@ -243,7 +250,7 @@ void set_error_ts(uint8_t errornum, uint8_t track, uint8_t sector) {
 
   } else if (errornum == ERROR_LONGVERSION || errornum == ERROR_DOSVERSION) {
     /* Start with the name and version number */
-    while ((*msg++ = pgm_read_byte(versionstr+i++))) ;
+    while ((*msg++ = toupper((int)pgm_read_byte(versionstr+i++)))) ;
 
     /* Append the long version if requested */
     if (errornum == ERROR_LONGVERSION) {
