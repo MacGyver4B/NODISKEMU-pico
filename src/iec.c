@@ -53,6 +53,7 @@
 #include "led.h"
 #include "system.h"
 #include "timer.h"
+#include "rtc.h"
 #include "uart.h"
 #include "bus.h"
 #include "menu.h"
@@ -595,6 +596,7 @@ void iec_mainloop(void) {
       while (IEC_ATN) {
         handle_lcd();
         handle_buttons();
+        rtc_poll();
 #ifdef HAVE_HOTPLUG
         /* Handle a card change right away to update the display.  */
         /* The ATN interrupt answers the bus meanwhile. Errors are  */

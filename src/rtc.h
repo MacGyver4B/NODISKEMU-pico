@@ -34,6 +34,7 @@
 #define RTC_H
 
 #include "time.h"
+#include "timer.h"
 
 /* Maximum supported year, expressed as years since 1900. */
 #define RTC_MAX_YEAR 199
@@ -58,11 +59,23 @@ void read_rtc(struct tm *time);
 /* Set time from struct tm */
 void set_rtc(struct tm *time);
 
+/* From the main loops: an RTC that is there but not yet valid (stopped
+   oscillator flag, e.g. a ChronoDot stand-in that waits for NTP) is
+   checked again every 10 seconds until its time is valid. */
+static inline void rtc_poll(void) {
+  static tick_t next;
+  if (rtc_state == RTC_INVALID && time_after(getticks(), next)) {
+    next = getticks() + MS_TO_TICKS(10000);
+    rtc_init();
+  }
+}
+
 # else  // HAVE_RTC
 
 #  define rtc_state RTC_NOT_FOUND
 
 #  define rtc_init()    do {} while(0)
+#  define rtc_poll()    do {} while(0)
 
 # endif // HAVE_RTC
 

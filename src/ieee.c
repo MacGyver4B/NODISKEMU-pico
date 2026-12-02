@@ -67,6 +67,7 @@
 #include "system.h"
 #include "lcd.h"
 #include "timer.h"
+#include "rtc.h"
 #include "menu.h"
 #include "eeprom-conf.h"
 #ifdef CONFIG_IEC_RELAY
@@ -1454,6 +1455,7 @@ void ieee_mainloop(void) {
     // as long as the ATN interrupt stays enabled
     handle_card_changes();
     prt_tick();
+    rtc_poll();
     handle_lcd();
     if (handle_buttons()) break; // switch to IEC bus?
   }
