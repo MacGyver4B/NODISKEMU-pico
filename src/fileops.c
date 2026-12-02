@@ -263,6 +263,20 @@ static uint8_t dir_footer(buffer_t *buf) {
   buf->data[2] = blocks & 0xff;
   buf->data[3] = blocks >> 8;
 
+  /* FAT with more than 65535 blocks free: the number stays 65535 for
+     programs that read it, the text adds the share free: "45.67%" */
+  if (blocks == 65535 && partition[buf->pvt.dir.dh.part].fop == &fatops) {
+    uint8_t *p = buf->data + 17;          /* after "BLOCKS FREE. " */
+    uint16_t pct = fat_free_pct;
+    uint8_t d[5], n = 0;
+    do { d[n++] = '0' + pct % 10; pct /= 10; } while (pct || n < 3);
+    while (n) {
+      if (n == 2) *p++ = '.';
+      *p++ = d[--n];
+    }
+    *p = '%';
+  }
+
   buf->position = 0;
   buf->lastused = 31;
   buf->sendeoi  = 1;

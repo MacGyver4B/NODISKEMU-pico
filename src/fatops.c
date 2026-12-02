@@ -1517,18 +1517,31 @@ uint8_t fat_getid(path_t *path, uint8_t *id) {
   return 0;
 }
 
-/* Returns the number of free blocks */
+/* Free space of the last fat_freeblocks() in 1/100 percent, set when
+   more than 65535 blocks are free (the listing shows it then) */
+uint16_t fat_free_pct;
+
+/* Returns the number of free 254-byte blocks, at most 65535 */
 uint16_t fat_freeblocks(uint8_t part) {
   FATFS *fs = part_fatfs(part);
-  DWORD clusters;
+  DWORD free, total;
 
-  if (l_getfree(fs, NULLSTRING, &clusters, 65535) == FR_OK) {
-    if (clusters > 65535)
-      return 65535;
-    else
-      return clusters;
-  } else
+  /* FSInfo (FAT32) or the last count make this quick; otherwise the
+     whole FAT is counted once, the result is kept until unmounted */
+  if (l_getfree(fs, NULLSTRING, &free, 0) != FR_OK)
     return 0;
+
+  /* free * cluster size / 254 < 65535 <=> free * csize < 32513 */
+  if (free < (32513UL + fs->csize - 1) / fs->csize)
+    return free * fs->csize * 256 / 127;
+
+  total = fs->max_clust - 2;
+  while (total > 400000UL) {             /* keep free * 10000 in 32 bit */
+    total >>= 1;
+    free  >>= 1;
+  }
+  fat_free_pct = total ? free * 10000UL / total : 0;
+  return 65535;
 }
 
 
