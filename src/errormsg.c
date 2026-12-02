@@ -52,7 +52,8 @@ uint8_t error_buffer[CONFIG_ERROR_BUFFER_SIZE];
 /// Version number string, will be added to message 73
 /* name in the version message (73) and on the start screen; the error
    channel gets it in capitals (unshifted PETSCII, readable in both modes
-   of the PET), the LCD as written. The petSD2 build sets "petSD2 v". */
+   of the PET), the LCD as written. Set by the build: PETSD2A V (petSD+,
+   CONFIG_PRODUCT_NAME), PETSD2P V (Pico). */
 #ifndef PRODUCT_NAME
 #  define PRODUCT_NAME "NODISKEMU V"
 #endif
