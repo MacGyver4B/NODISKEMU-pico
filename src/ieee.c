@@ -47,6 +47,10 @@
 #include "diskchange.h"
 #include "diskio.h"
 #include "doscmd.h"
+#ifdef CONFIG_XIMG
+#  include "ximgdev.h"
+#  include "parser.h"
+#endif
 #include "fatops.h"
 #include "fileops.h"
 #include "filesystem.h"
@@ -411,6 +415,7 @@ static inline void ieee488_InitAtnInterrupt(void) {
 }
 
 
+
 // TE=0: listen mode, TE=1: talk mode
 volatile bool ieee488_TE75160; // bus driver for data lines
 volatile bool ieee488_TE75161; // bus driver for control lines
@@ -716,6 +721,7 @@ void ieee488_TalkLoop(uint8_t sa) {
 }
 
 
+
 void ieee488_Unlisten(void) {
   uart_puts_P(PSTR("ULN\r\n"));
   // access indicator: a long transfer (SAVE) ends here, light it from now
@@ -733,10 +739,9 @@ void ieee488_Unlisten(void) {
   command_length = 0;
 
   // Clean up unused buffers like the IEC code does after every
-  // command, e.g. the one a failed directory open leaves behind
+  // command, e.g. the one a failed directory open leaves behind,
+  // and write back a changed BAM (N command, SAVE) like iec.c does
   free_multiple_buffers(FMB_UNSTICKY);
-
-  // Write changed BAM sectors of disk images to the card
   d64_bam_commit();
 }
 
@@ -795,8 +800,187 @@ static void ieee488_Sniff(uint8_t sa, bool open) {
     }
   }
 done:
+#ifdef CONFIG_XIMG
+  if (ximg_armed_dev && sniff_dev == ximg_armed_dev && !sniff_talk && !open &&
+      n >= 3 && buf[0] == 'M' && buf[1] == '-' && buf[2] == 'E')
+    ximg_go = true;                       // data phase after the UNLISTEN
+#endif
   lcd_sniffed(sniff_dev, sniff_talk, sa, open, buf, n);
 }
+
+#ifdef CONFIG_XIMG
+/* --------------------------------------------------------------------------------------
+   X-IMG data phase (see ximgdev.h): the drive code on the CBM floppy and
+   petSD exchange a track with a two-wire handshake, no ATN involved.
+   Per byte the sender puts the byte on DIO and toggles DAV, the receiver
+   acks by toggling NRFD. On the bus is the raw port value of the drive
+   (inverted against the usual IEEE sense). Byte counts are always even,
+   so DAV and NRFD end released.
+*/
+static bool xi_dav_low, xi_nrfd_low;
+
+/* wait until DAV (or NRFD) has the level 'low'. false: timeout, ATN, IFC */
+static bool xi_wait(bool dav, bool low, uint16_t ms) {
+  tick_t end = getticks() + MS_TO_TICKS(ms) + 1;
+  for (;;) {
+    bool l = dav ? !ieee488_DAV() : !ieee488_NRFD();
+    if (l == low)
+      return true;
+    if (ieee488_ATN_received || ieee488_CheckIFC() || time_after(getticks(), end))
+      return false;
+  }
+}
+
+/* Per byte first a short spin on the line alone (about half a millisecond
+   on the AVR), only then the full wait with timer, ATN and IFC. The full
+   wait costs some 20 us per call, that halved the transfer rate. An ATN
+   is noticed at most one spin later. */
+#define XI_SPIN 1500
+
+static inline bool xi_dav_is(bool low) {
+  return !ieee488_DAV() == low;
+}
+
+static inline bool xi_nrfd_is(bool low) {
+  return !ieee488_NRFD() == low;
+}
+
+static bool xi_recv(uint8_t *d, uint16_t n, uint16_t first_ms) {
+  bool dl = xi_dav_low, nl = xi_nrfd_low;
+  for (uint16_t i = 0; i < n; i++) {
+    uint16_t spin = XI_SPIN;
+    dl = !dl;
+    while (!xi_dav_is(dl))
+      if (!--spin) {
+        if (!xi_wait(true, dl, i ? 200 : first_ms)) {
+          xi_dav_low = dl;
+          xi_nrfd_low = nl;
+          return false;
+        }
+        break;
+      }
+    d[i] = ~ieee488_Data();
+    nl = !nl;
+    ieee488_SetNRFD(!nl);
+  }
+  xi_dav_low = dl;
+  xi_nrfd_low = nl;
+  return true;
+}
+
+static bool xi_send(const uint8_t *d, uint16_t n, uint16_t first_ms) {
+  bool dl = xi_dav_low, nl = xi_nrfd_low;
+  for (uint16_t i = 0; i < n; i++) {
+    uint16_t spin = XI_SPIN;
+    ieee488_SetData(~d[i]);
+    dl = !dl;
+    ieee488_SetDAV(!dl);
+    nl = !nl;
+    while (!xi_nrfd_is(nl))
+      if (!--spin) {
+        if (!xi_wait(false, nl, i ? 200 : first_ms)) {
+          xi_dav_low = dl;
+          xi_nrfd_low = nl;
+          return false;
+        }
+        break;
+      }
+  }
+  xi_dav_low = dl;
+  xi_nrfd_low = nl;
+  return true;
+}
+
+static void xi_listen(void) {
+  ieee488_CtrlPortsListen();
+  ieee488_DataListen();
+  ieee488_SetNDAC(1);
+  ieee488_SetNRFD(1);
+}
+
+static bool ximg_dotrack(uint8_t *bad) {
+  uint8_t ns = ximg_nsec(), i;
+  uint8_t *b = ximg_block();
+  bool ok = true;
+
+  if (ximg_dir() == 'R') {
+    // floppy -> petSD: per sector number, job result, 256 bytes
+    xi_listen();
+    for (i = 0; i < ns && ok; i++) {
+      uint8_t hd[2];
+      ok = xi_recv(hd, 2, i ? 2000 : 5000) && hd[0] < ns &&
+           xi_recv(ximg_rx_slot(hd[0]), 256, 200);
+      if (ok) {
+        if (hd[1] != 1)
+          (*bad)++;
+        // the drive waits for our ack of its next byte meanwhile
+        ok = ximg_put_block(hd[0], hd[1]);
+      }
+    }
+  } else {
+    // petSD -> floppy: per sector (ascending) 256 bytes + checksum,
+    // then the results of the verify pass from the drive
+    uint8_t sum[2];
+    ieee488_CtrlPortsTalk();
+    ieee488_DataTalk();
+    for (i = 0; i < ns && ok; i++)
+      ok = ximg_get_block(i, sum) && xi_send(b, 256, i ? 1000 : 3000) && xi_send(sum, 2, 200);
+    ieee488_SetData(0);                   // release the data lines
+    xi_listen();
+    if (ok) {
+      uint8_t nr = (uint8_t)((ns + 1) & ~1);
+      ok = xi_recv(b, nr, 5000);
+      for (i = 0; ok && i < ns; i++)
+        if (b[i] != 1)
+          (*bad)++;
+    }
+  }
+  return ok;
+}
+
+static void ximg_dataphase(void) {
+  uint8_t t = ximg_first(), last = ximg_last();
+  uint16_t total = 0;
+  bool ok;
+
+  xi_dav_low = xi_nrfd_low = false;
+  for (;;) {
+    uint8_t bad = 0;
+    ximg_set_track(t);
+    // progress in the floppy's LCD line, while the drive waits: B = backup
+    lcd_ximg_progress(ximg_armed_dev, ximg_dir() == 'R' ? 'B' : 'R', t, last);
+#ifdef XIMG_TEST_STALL                   // test only: hang once at this track
+    {
+      static bool stalled;
+      if (!stalled && t == XIMG_TEST_STALL) {
+        stalled = true;
+        while (!ieee488_ATN_received)
+          ;
+      }
+    }
+#endif
+    ok = ximg_dotrack(&bad);
+    ximg_track_done(ok, bad);
+    total += bad;
+    if (!ok || t == last)
+      break;
+    t++;
+  }
+  lcd_ximg_progress(0, 0, 0, 0);
+  ximg_finish(ok, total);
+  if (ieee488_ATN_received)
+    return;                               // aborted by the controller
+  // done: pull EOI until the next ATN (the ATN interrupt switches the
+  // bus drivers to listen mode, that releases EOI)
+  ieee488_DisableAtnInterrupt();
+  if (!ieee488_ATN_received) {
+    ieee488_CtrlPortsTalk();
+    ieee488_DataTalk();                   // TE also turns the data lines: released
+    ieee488_SetEOI(0);
+  }
+  ieee488_EnableAtnInterrupt();
+}
+#endif
 
 
 /* Maximum time to wait for the controller during the command (ATN) phase.
@@ -933,6 +1117,15 @@ void handle_ieee488(void) {
     if (cmd == IEEE_UNLISTEN) {           // UNLISTEN
       sniff_dev = 0;
       ieee488_Unlisten();
+#ifdef CONFIG_XIMG
+      if (ximg_go) {                      // M-E to the armed floppy: go
+        ximg_go = false;
+        if (!ieee488_WaitAtnHigh())         // end of the ATN cycle (IFC, timeout)
+          return;
+        ximg_dataphase();
+        return;
+      }
+#endif
     } else if (cmd == IEEE_UNTALK) {      // UNTALK
       sniff_dev = 0;
       ieee488_Untalk();
