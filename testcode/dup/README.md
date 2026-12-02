@@ -27,3 +27,24 @@ Result 2026-12-02, all as expected:
     DEV9 D1=0 0 OK                       (CBM form on device 9)
 
 b.d64 was byte-identical to a.d64 afterwards.
+
+## Copy all files: C1=0 (ct.bas)
+
+Same card setup with fresh a.d64/b.d64/c.d80 and ct.prg, results in
+"clog" (CLOG.S00). Result 2026-12-02, all as expected:
+
+    C9.1=9.0: 0,OK, 0
+    $9.1: 0,661 BLOCKS FREE., 3
+    C9.1=9.0: 63,FILE EXISTS, 0
+    C10.0=9.0: 0,OK, 0                   (D64 to D80)
+    $10.0: 0,2049 BLOCKS FREE., 3
+    $11.0: 0,65535 BLOCKS FREE. 97.33%, 5
+    C11.0=9.0: 0,OK, 0                   (D64 to FAT: SEQ1.S00, PROG1/2.P00)
+    $11.0: 0,65535 BLOCKS FREE. 97.31%, 8
+    C9.0=9.0: 64,FILE TYPE MISMATCH, 0
+    C9.1=7.0: 74,DRIVE NOT READY, 0
+    C9.1=9.0:SEQ1: 31,SYNTAX ERROR, 0
+    READ 9.1:SEQ1 hello 0
+    READ 10.0:SEQ1 hello 0
+    READ 11.0:SEQ1 hello 0
+    DEV9 C1=0 63 FILE EXISTS             (CBM form on device 9)

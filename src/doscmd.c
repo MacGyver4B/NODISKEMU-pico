@@ -829,6 +829,168 @@ static void parse_block(void) {
 /* ---------- */
 /*  C - Copy  */
 /* ---------- */
+/* Append the source file dent to the destination, opening it as dstname
+ * first if *savedtype is still 0 (the first source). dent is used up.
+ * Returns nonzero on an error (set in the error channel). */
+static uint8_t copy_append(path_t *srcpath, cbmdirent_t *dent,
+                           path_t *dstpath, uint8_t *dstname,
+                           buffer_t *srcbuf, buffer_t *dstbuf,
+                           uint8_t *savedtype) {
+  /* Note: A 1541 can't copy REL files. We try to do better. */
+  if ((dent->typeflags & TYPE_MASK) == TYPE_REL) {
+    if (*savedtype != 0 && *savedtype != TYPE_REL) {
+      set_error(ERROR_FILE_TYPE_MISMATCH);
+      return 1;
+    }
+    open_rel(srcpath, dent, srcbuf, 0, 1);
+  } else {
+    if (*savedtype != 0 && *savedtype == TYPE_REL) {
+      set_error(ERROR_FILE_TYPE_MISMATCH);
+      return 1;
+    }
+    open_read(srcpath, dent, srcbuf);
+  }
+
+  if (current_error != 0)
+    return 1;
+
+  /* Open the destination file (first source only) */
+  if (*savedtype == 0) {
+    *savedtype = dent->typeflags & TYPE_MASK;
+    memset(dent, 0, sizeof(*dent));
+    ustrncpy(dent->name, dstname, CBM_NAME_LENGTH);
+    if (*savedtype == TYPE_REL)
+      open_rel(dstpath, dent, dstbuf, srcbuf->recordlen, 0);
+    else
+      open_write(dstpath, dent, *savedtype, dstbuf, 0);
+
+    if (current_error != 0) {
+      return 1;
+    }
+  }
+
+  if (*savedtype == TYPE_REL) {
+    /* Copy record by record until the source has no more records */
+    if (dstbuf->recordlen != srcbuf->recordlen) {
+      set_error(ERROR_RECORD_MISSING);
+      return 1;
+    }
+    while (1) {
+      uint8_t n = srcbuf->lastused - 1;
+
+      memcpy(dstbuf->data + 2, srcbuf->data + 2, n);
+      dstbuf->position = 2 + n;
+      dstbuf->lastused = 1 + n;
+      mark_buffer_dirty(dstbuf);
+      if (dstbuf->refill(dstbuf))
+        return 1;
+
+      set_error(ERROR_OK);
+      if (srcbuf->refill(srcbuf))
+        return 1;
+      if (current_error == ERROR_RECORD_MISSING) {
+        set_error(ERROR_OK);
+        break;
+      }
+    }
+  } else while (1) {
+    uint8_t tocopy;
+
+    if (*savedtype == TYPE_REL)
+      tocopy = srcbuf->recordlen;
+    else
+      tocopy = 256-dstbuf->position;
+
+    if (tocopy > (srcbuf->lastused - srcbuf->position+1))
+      tocopy = srcbuf->lastused - srcbuf->position + 1;
+
+    if (tocopy > 256-dstbuf->position)
+      tocopy = 256-dstbuf->position;
+
+    memcpy(dstbuf->data + dstbuf->position,
+           srcbuf->data + srcbuf->position,
+           tocopy);
+    mark_buffer_dirty(dstbuf);
+    srcbuf->position += tocopy-1;  /* add 1 less, simplifies the test later */
+    dstbuf->position += tocopy;
+    dstbuf->lastused  = dstbuf->position-1;
+
+    /* End if we just copied the last data block */
+    if (srcbuf->sendeoi && srcbuf->position == srcbuf->lastused)
+      break;
+
+    /* Refill the buffers if required */
+    if (srcbuf->recordlen || srcbuf->position++ == srcbuf->lastused)
+      if (srcbuf->refill(srcbuf))
+        return 1;
+
+    if (dstbuf->recordlen || dstbuf->position == 0)
+      if (dstbuf->refill(dstbuf))
+        return 1;
+  }
+
+  return 0;
+}
+
+/* "1", "11.0" or "11.0:": a drive alone; true and path set if so */
+static bool drive_only(uint8_t *p, path_t *path) {
+  uint8_t *q = p;
+  while (isdigit(*q) || *q == '.') q++;
+  if (q == p || (*q && (*q != ':' || q[1])))
+    return false;
+  path->part = parse_partition(&p);
+  if (path->part >= max_part) {
+    set_error(ERROR_DRIVE_NOT_READY);
+    return true;
+  }
+  path->dir = partition[path->part].current_dir;
+  return true;
+}
+
+/* C1=0, C11.0=8.1: copy all files of a drive (as the CBM dual drives
+ * do), keeping their names; subdirectories are left out. A name that
+ * is already on the target ends it with 63,FILE EXISTS. */
+static void copy_all(path_t *srcpath, path_t *dstpath) {
+  dh_t dh;
+  cbmdirent_t dent, d2;
+  buffer_t *srcbuf, *dstbuf;
+  uint8_t savedtype, name[CBM_NAME_LENGTH + 1];
+  int8_t res;
+
+  if (srcpath->part == dstpath->part) {
+    set_error(ERROR_FILE_TYPE_MISMATCH);
+    return;
+  }
+  if (opendir(&dh, srcpath))
+    return;
+  while ((res = next_match(&dh, NULL, NULL, NULL, 0, &dent)) == 0) {
+    if ((dent.typeflags & TYPE_MASK) == TYPE_DIR)
+      continue;
+    memcpy(name, dent.name, CBM_NAME_LENGTH);
+    name[CBM_NAME_LENGTH] = 0;
+    res = first_match(dstpath, name, FLAG_HIDDEN, &d2);
+    if (res >= 0) {
+      if (res == 0)
+        set_error(ERROR_FILE_EXISTS);
+      return;
+    }
+    set_error(ERROR_OK);
+    srcbuf = alloc_buffer();
+    dstbuf = alloc_buffer();
+    if (srcbuf == NULL || dstbuf == NULL) {
+      free_buffer(srcbuf);
+      return;
+    }
+    savedtype = 0;
+    res = copy_append(srcpath, &dent, dstpath, name, srcbuf, dstbuf, &savedtype);
+    srcbuf->cleanup(srcbuf);
+    free_buffer(srcbuf);
+    cleanup_and_free_buffer(dstbuf);
+    if (res || current_error)
+      return;
+  }
+}
+
 static void parse_copy(void) {
   path_t srcpath,dstpath;
   uint8_t *srcname,*dstname,*tmp;
@@ -846,6 +1008,20 @@ static void parse_copy(void) {
     return;
   }
   *srcname++ = 0;
+
+  /* C1=0: all files from drive to drive */
+  if (drive_only(command_buffer+1, &dstpath)) {
+    if (current_error)
+      return;
+    if (!drive_only(srcname, &srcpath)) {
+      set_error(ERROR_SYNTAX_UNABLE);
+      return;
+    }
+    if (current_error)
+      return;
+    copy_all(&srcpath, &dstpath);
+    return;
+  }
 
   /* Parse the destination name */
   if (parse_path(command_buffer+1, &dstpath, &dstname, 0))
@@ -891,98 +1067,8 @@ static void parse_copy(void) {
     if (res != 0)
       goto cleanup;
 
-    /* Note: A 1541 can't copy REL files. We try to do better. */
-    if ((dent.typeflags & TYPE_MASK) == TYPE_REL) {
-      if (savedtype != 0 && savedtype != TYPE_REL) {
-        set_error(ERROR_FILE_TYPE_MISMATCH);
-        goto cleanup;
-      }
-      open_rel(&srcpath, &dent, srcbuf, 0, 1);
-    } else {
-      if (savedtype != 0 && savedtype == TYPE_REL) {
-        set_error(ERROR_FILE_TYPE_MISMATCH);
-        goto cleanup;
-      }
-      open_read(&srcpath, &dent, srcbuf);
-    }
-
-    if (current_error != 0)
+    if (copy_append(&srcpath, &dent, &dstpath, dstname, srcbuf, dstbuf, &savedtype))
       goto cleanup;
-
-    /* Open the destination file (first source only) */
-    if (savedtype == 0) {
-      savedtype = dent.typeflags & TYPE_MASK;
-      memset(&dent, 0, sizeof(dent));
-      ustrncpy(dent.name, dstname, CBM_NAME_LENGTH);
-      if (savedtype == TYPE_REL)
-        open_rel(&dstpath, &dent, dstbuf, srcbuf->recordlen, 0);
-      else
-        open_write(&dstpath, &dent, savedtype, dstbuf, 0);
-
-      if (current_error != 0) {
-        goto cleanup;
-      }
-    }
-
-    if (savedtype == TYPE_REL) {
-      /* Copy record by record until the source has no more records */
-      if (dstbuf->recordlen != srcbuf->recordlen) {
-        set_error(ERROR_RECORD_MISSING);
-        goto cleanup;
-      }
-      while (1) {
-        uint8_t n = srcbuf->lastused - 1;
-
-        memcpy(dstbuf->data + 2, srcbuf->data + 2, n);
-        dstbuf->position = 2 + n;
-        dstbuf->lastused = 1 + n;
-        mark_buffer_dirty(dstbuf);
-        if (dstbuf->refill(dstbuf))
-          goto cleanup;
-
-        set_error(ERROR_OK);
-        if (srcbuf->refill(srcbuf))
-          goto cleanup;
-        if (current_error == ERROR_RECORD_MISSING) {
-          set_error(ERROR_OK);
-          break;
-        }
-      }
-    } else while (1) {
-      uint8_t tocopy;
-
-      if (savedtype == TYPE_REL)
-        tocopy = srcbuf->recordlen;
-      else
-        tocopy = 256-dstbuf->position;
-
-      if (tocopy > (srcbuf->lastused - srcbuf->position+1))
-        tocopy = srcbuf->lastused - srcbuf->position + 1;
-
-      if (tocopy > 256-dstbuf->position)
-        tocopy = 256-dstbuf->position;
-
-      memcpy(dstbuf->data + dstbuf->position,
-             srcbuf->data + srcbuf->position,
-             tocopy);
-      mark_buffer_dirty(dstbuf);
-      srcbuf->position += tocopy-1;  /* add 1 less, simplifies the test later */
-      dstbuf->position += tocopy;
-      dstbuf->lastused  = dstbuf->position-1;
-
-      /* End if we just copied the last data block */
-      if (srcbuf->sendeoi && srcbuf->position == srcbuf->lastused)
-        break;
-
-      /* Refill the buffers if required */
-      if (srcbuf->recordlen || srcbuf->position++ == srcbuf->lastused)
-        if (srcbuf->refill(srcbuf))
-          goto cleanup;
-
-      if (dstbuf->recordlen || dstbuf->position == 0)
-        if (dstbuf->refill(dstbuf))
-          goto cleanup;
-    }
 
     /* Close current source file */
     /* Free and reallocate the buffer. This is required because most of the  */

@@ -679,6 +679,13 @@ file matching will be copied.
 Copying REL files should work, but isn't tested well. Mixing REL and
 non-REL files in an append operation isn't supported.
 
+With drive numbers only, as on the Commodore dual drives (BASIC 4.0:
+COPY D0 TO D1 sends "C1=0"), all files of a drive are copied, keeping
+their names: "C1=0" or, between any two drives, "C11.0=8.1".
+Subdirectories are left out. A name that is already on the target ends
+the copy with 63,FILE EXISTS (the files before it are copied); the same
+drive on both sides gives 64,FILE TYPE MISMATCH.
+
 
 ### CD ###
 
