@@ -718,6 +718,8 @@ void ieee488_TalkLoop(uint8_t sa) {
 
 void ieee488_Unlisten(void) {
   uart_puts_P(PSTR("ULN\r\n"));
+  // access indicator: a long transfer (SAVE) ends here, light it from now
+  if (ieee488_ListenActive) lcd_mark_selected(ieee488_ListenActive);
   ieee488_BusIdle();
 
   // If we received a command or a file name to open, process it now
@@ -741,6 +743,7 @@ void ieee488_Unlisten(void) {
 
 void ieee488_Untalk(void) {
   uart_puts_P(PSTR("UTK\r\n"));
+  if (ieee488_TalkingDevice) lcd_mark_selected(ieee488_TalkingDevice);
   ieee488_BusIdle();
   ieee488_TalkingDevice = 0;            // we don't talk any more
 }
@@ -752,11 +755,47 @@ void ieee488_ProcessIFC(void) {
   free_multiple_buffers(FMB_USER_CLEAN);
   ieee488_Init();
   read_configuration();
+  lcd_foreign_reset();                  // other drives are reset as well
   lcd_clear();
   lcd_puts_P(PSTR("IFC: interface clear"));
   set_error(ERROR_DOSVERSION);
   while(!ieee488_IFC());
   lcd_draw_screen(SCRN_STATUS);
+}
+
+
+/* ------------------------------------------------------------------------- */
+/*  Listening in on other drives (LCD device view)                           */
+/* ------------------------------------------------------------------------- */
+
+/* An address without a drive of ours is passed through to the IEEE bus.
+ * To show what the computer does with such a drive, the data bytes of its
+ * OPEN phase (file name) and of channel 15 (command, status) are read
+ * along - strictly passively: NRFD and NDAC stay released, the handshake
+ * is done by the other drive alone. Data channels are not read at all, at
+ * most LCD_SNIFF_MAX bytes are taken, any ATN ends it at once. A missed
+ * byte only costs a display detail. */
+static uint8_t sniff_dev;                 // other drive addressed, 0 = none
+static bool    sniff_talk;                // ... as talker
+
+static void ieee488_Sniff(uint8_t sa, bool open) {
+  uint8_t buf[LCD_SNIFF_MAX], n = 0;
+
+  ieee488_BusIdleUnlessAtn();             // never hold the handshake
+  for (;;) {
+    while (ieee488_DAV()) {               // wait for DAV low
+      if (ieee488_ATN_received || !ieee488_ATN() || ieee488_CheckIFC())
+        goto done;
+    }
+    buf[n++] = ieee488_Data();
+    if (n == sizeof(buf)) goto done;      // enough: back to work at once
+    while (!ieee488_DAV()) {              // wait for DAV high
+      if (ieee488_ATN_received || ieee488_CheckIFC())
+        goto done;
+    }
+  }
+done:
+  lcd_sniffed(sniff_dev, sniff_talk, sa, open, buf, n);
 }
 
 
@@ -791,6 +830,10 @@ void handle_ieee488(void) {
   uint8_t Device;                       // device number from cmd byte
   uint8_t sa;                           // secondary address from cmd byte
   uint8_t dev;                          // index of the addressed device
+  // A secondary address belongs to the device addressed last. One ATN
+  // cycle may address several devices (e.g. TALK 9, SA, LISTEN 11, SA for
+  // a transfer from a floppy to us); only our own secondary counts.
+  static bool prim_us;
 
   // If IFC was received during last iteration, reset bus interface now
   if (ieee488_IFCreceived || ieee488_CheckIFC()) ieee488_ProcessIFC();
@@ -811,6 +854,19 @@ void handle_ieee488(void) {
     // Fetch all commands sent in the same ATN-low-cycle
 
     ieee488_SetNDAC(0);
+    // Another device was talking and DAV is already low while we still
+    // hold NRFD: not the controller (it waits for NRFD high), but that
+    // talker, which saw NRFD high just before the ATN edge (2031 during
+    // the byte-wise UNTALK of BASIC 4 DIRECTORY). Its byte is no command;
+    // wait until it releases DAV.
+    while (sniff_dev && sniff_talk && !ieee488_DAV()) {
+      if (ieee488_ATN() || ieee488_CheckIFC()) {
+        if (!ieee488_ListenActive && (ieee488_TalkingDevice == 0))
+          ieee488_BusIdleUnlessAtn();
+        return;
+      }
+    }
+
     ieee488_SetNRFD(1);                   // Say ready for data
     if (ieee488_TE75160 != TE_LISTEN) ieee488_DataListen();
 
@@ -861,13 +917,26 @@ void handle_ieee488(void) {
 
     uart_puthex(cmd); uart_putc(' ');
 
-    if (cmd == IEEE_UNLISTEN)             // UNLISTEN
+    if (cmd == IEEE_UNLISTEN || cmd == IEEE_UNTALK)
+      prim_us = false;
+    else if (cmd3 == IEEE_LISTEN || cmd3 == IEEE_TALK)
+      prim_us = md_find(Device) != MD_NO_DEVICE;
+
+    if (cmd == IEEE_UNLISTEN) {           // UNLISTEN
+      sniff_dev = 0;
       ieee488_Unlisten();
-    else if (cmd == IEEE_UNTALK)          // UNTALK
+    } else if (cmd == IEEE_UNTALK) {      // UNTALK
+      sniff_dev = 0;
       ieee488_Untalk();
-    else if (cmd3 == IEEE_LISTEN) {       // LISTEN
+    } else if (cmd3 == IEEE_LISTEN) {     // LISTEN
+      sniff_dev = 0;
+      if ((dev = md_find(Device)) == MD_NO_DEVICE) {
+        sniff_dev = Device;               // another drive: read along
+        sniff_talk = false;
+      }
       if ((dev = md_find(Device)) != MD_NO_DEVICE) {
         md_select(dev);
+        lcd_mark_selected(Device);
         uart_puts_P(PSTR("LSN\r\n"));
         ieee488_ListenActive = Device;
         // Override talk state because we can't be
@@ -875,8 +944,14 @@ void handle_ieee488(void) {
         ieee488_TalkingDevice = 0;
       }
     } else if (cmd3 == IEEE_TALK) {       // TALK
+      sniff_dev = 0;
+      if (md_find(Device) == MD_NO_DEVICE) {
+        sniff_dev = Device;               // another drive talks
+        sniff_talk = true;
+      }
       if ((dev = md_find(Device)) != MD_NO_DEVICE) {
         md_select(dev);
+        lcd_mark_selected(Device);
         uart_puts_P(PSTR("TLK\r\n"));
         ieee488_TalkingDevice = Device;
         // Override listen state because we can't be
@@ -884,6 +959,8 @@ void handle_ieee488(void) {
         ieee488_ListenActive = false;
       }
     } else if (cmd4 == IEEE_SECONDARY) {  // DATA
+      if (!prim_us && !(sniff_dev && sa == 15))
+        continue;                         // another device's: next command
       if (!ieee488_WaitAtnHigh())         // Wait for ATN high (IFC, timeout)
         return;
       if (ieee488_ListenActive) {
@@ -892,6 +969,9 @@ void handle_ieee488(void) {
       } else if (ieee488_TalkingDevice) {
         printf("DTA T %d\r\n", sa);
         ieee488_TalkLoop(sa);
+      } else if (sniff_dev && sa == 15) {   // command or status only
+        ieee488_Sniff(sa, false);
+        return;
       }
     } else if (cmd4 == IEEE_CLOSE) {      // CLOSE
       if (ieee488_ListenActive) {
@@ -917,6 +997,9 @@ void handle_ieee488(void) {
         open_active = true;
         open_sa = sa;
         ieee488_ListenLoop(LL_OPEN, sa);
+      } else if (sniff_dev && !sniff_talk) {
+        ieee488_Sniff(sa, true);
+        return;
       }
     } else {
       uart_puts_P(PSTR("UKN\r\n"));

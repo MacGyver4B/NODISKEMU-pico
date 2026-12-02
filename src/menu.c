@@ -42,6 +42,7 @@
 #include "eeprom-conf.h"
 #include "rtc.h"
 #include "ustring.h"
+#include <string.h>
 #include "doscmd.h"
 #include "i2c.h"
 #include "uart.h"
@@ -51,6 +52,7 @@
 #include "fatops.h"     // pet2ascn()
 #include "doscmd.h"
 #include "multidrive.h"
+#include "d64ops.h"
 
 
 uint8_t menu_system_enabled = true;
@@ -124,7 +126,547 @@ static inline uint8_t min(uint8_t a, uint8_t b) {
 }
 
 
+/* While the computer accesses a drive (LISTEN or TALK), the '#' in front
+ * of its address on the status screen becomes a full block (0xFF; on the
+ * A02 ROM the LCD driver maps it to its CGRAM block). Every access keeps
+ * it for another LCD_SEL_TIMEOUT, so it works as an activity light per
+ * drive; another drive takes over at once.
+ */
+#define LCD_SEL_TIMEOUT  MS_TO_TICKS(1000)
+
+static uint8_t lcd_sel_addr;           // 0: nothing shown inverted
+static volatile uint8_t lcd_sel_new;   // set from the bus code
+static volatile bool lcd_sel_changed;
+static tick_t lcd_sel_time;
+
+/* Called on LISTEN/TALK for one of our addresses: cheap, no LCD access */
+void lcd_mark_selected(uint8_t addr) {
+  lcd_sel_time = getticks();
+  if (addr != lcd_sel_new) {
+    lcd_sel_new = addr;
+    lcd_sel_changed = true;
+  }
+}
+
+/* print "#<addr>", a block instead of '#' while the drive is accessed */
+static uint8_t lcd_put_addr(uint8_t addr) {
+  lcd_putc(addr == lcd_sel_addr ? (char)0xFF : '#');
+  if (addr >= 10) {
+    lcd_putc('0' + addr / 10);
+    lcd_putc('0' + addr % 10);
+    return 3;
+  }
+  lcd_putc('0' + addr);
+  return 2;
+}
+
+#if LCD_COLS >= 20 && LCD_LINES >= 4
+/* Device view: one drive per line (see docufolder nodiskemu/
+ * lcd-geraeteanzeige.md), bus name vertically in the last column:
+ *
+ *   #08:0 T018  00 OK  I
+ *   #11:0 T054  20 ERR#E      # = format glyph of the mounted image
+ *   73,NODISKEMU V1.3   E     last line: status of the current drive
+ *
+ * Bus code only notes what happened (lcd_note_track, lcd_mark_selected);
+ * the LCD is written from handle_lcd, at most every LCD_DEV_INTERVAL.
+ */
+#  define LCD_DEVVIEW
+#  define LCD_DEV_INTERVAL MS_TO_TICKS(100)
+#  define LCD_GLYPH_FIRST  2           /* CGRAM 0 = tilde, 1 = block (A02) */
+
+static uint8_t lcd_dev_track[MD_MAX_DEVICES];  /* 0: no track seen */
+static uint8_t lcd_dev_sector[MD_MAX_DEVICES];
+static tick_t  lcd_dev_access[MD_MAX_DEVICES]; /* last image access */
+static uint8_t lcd_dev_idle;                   /* bit per device: at rest */
+static uint8_t lcd_dev_sec_shown[MD_MAX_DEVICES]; /* sector of the last rest */
+static uint8_t lcd_dev_sec_valid;              /* bit per device */
+#  define LCD_IDLE_TIME MS_TO_TICKS(1000)    /* sector after this much rest */
+static uint8_t lcd_dev_drive[MD_MAX_DEVICES];
+static volatile bool lcd_dev_dirty;
+static tick_t lcd_dev_drawn;
+
+/* format: small digit (3x5, rows 1-5 of the cell) = last digit of the drive
+ * model: 0 = D80 (8050), 1 = D81 (1581), 2 = D82 (8250), 4 = D64 (4040/
+ * 1541), 7 = D71 (1571); 6 = D9060 and 9 = D9090 if they ever come.
+ * Not Commodore formats: small P = DNP, small F = FAT directory. */
+/* 5 rows each (cell rows 1-5), drawn by Stefan. Only the characters
+ * needed are defined: CGRAM has just 6 free places, loaded on demand. */
+enum { LG_0, LG_1, LG_2, LG_4, LG_7, LG_P, LG_F, LG_COUNT };
+static const PROGMEM uint8_t lcd_small_digit[LG_COUNT][5] = {
+  { 0x04, 0x0a, 0x0a, 0x0a, 0x04 },   /* 0 = D80 */
+  { 0x04, 0x04, 0x04, 0x04, 0x04 },   /* 1 = D81 */
+  { 0x0c, 0x02, 0x06, 0x08, 0x0e },   /* 2 = D82 */
+  { 0x0a, 0x0a, 0x0e, 0x02, 0x02 },   /* 4 = D64 */
+  { 0x0e, 0x02, 0x04, 0x04, 0x04 },   /* 7 = D71 */
+  { 0x0c, 0x0a, 0x0c, 0x08, 0x08 },   /* P = DNP (CMD partition) */
+  { 0x0e, 0x08, 0x0e, 0x08, 0x08 },   /* F = FAT, no image */
+};
+#define LCD_GLYPH_SLOTS (8 - LCD_GLYPH_FIRST)
+static uint8_t lcd_glyph_digit[LCD_GLYPH_SLOTS];   /* glyph+1 per slot, 0 = free */
+static uint8_t lcd_glyph_next;
+
+/* CGRAM character showing the small digit d (loaded on demand) */
+static char lcd_small_digit_char(uint8_t d) {
+  uint8_t rows[8], i;
+  for (i = 0; i < LCD_GLYPH_SLOTS; i++)
+    if (lcd_glyph_digit[i] == d + 1)
+      return (char)(LCD_GLYPH_FIRST + i);
+  i = lcd_glyph_next;
+  lcd_glyph_next = (i + 1) % LCD_GLYPH_SLOTS;
+  rows[0] = rows[6] = rows[7] = 0;
+  for (uint8_t r = 0; r < 5; r++)
+    rows[1 + r] = pgm_read_byte(&lcd_small_digit[d][r]);
+  lcd_define_char(LCD_GLYPH_FIRST + i, rows);
+  lcd_glyph_digit[i] = d + 1;
+  return (char)(LCD_GLYPH_FIRST + i);
+}
+
+/* Called for every sector of a mounted image (d64ops): cheap, no LCD */
+void lcd_note_track(uint8_t part, uint8_t track, uint8_t sector) {
+  uint8_t i = md_active ? md_cur : 0;
+  if (i >= MD_MAX_DEVICES) return;
+  uint8_t drive = md_active ? md_slot_drive(part) : part;
+  lcd_dev_sector[i] = sector;
+  lcd_dev_access[i] = getticks();
+  lcd_dev_idle &= ~(1 << i);               /* busy: sector stays as it is */
+  if (lcd_dev_track[i] != track || lcd_dev_drive[i] != drive) {
+    lcd_dev_track[i] = track;
+    lcd_dev_drive[i] = drive;
+    lcd_dev_dirty = true;
+  }
+}
+
+
+static void lcd_put_dec(uint8_t v, uint8_t digits) {
+  if (digits > 2) lcd_putc('0' + v / 100);
+  lcd_putc('0' + v / 10 % 10);
+  lcd_putc('0' + v % 10);
+}
+
+/* ---- directory of FAT drives, scrolled in the device line ---- */
+#  define LCD_PATH_MAX   40             /* longer paths lose their beginning */
+#  define LCD_PATH_COLS  (LCD_COLS - 7) /* field of a device line (cols 6-18) */
+#  define LCD_ERR_MAX    40             /* status text kept per device */
+#  define LCD_NAME_MAX   20             /* name of the open file */
+#  define LCD_ERR_NORMAL MS_TO_TICKS(2000) /* normal view between messages */
+#  define LCD_SCROLL_STEP  MS_TO_TICKS(330)
+#  define LCD_SCROLL_PAUSE MS_TO_TICKS(2000)
+
+static struct {
+  char     text[LCD_PATH_MAX + 1];
+  uint8_t  len;                          /* 0: not a FAT drive */
+  uint8_t  part;
+  uint32_t clu;
+  uint8_t  off;                          /* scroll position */
+  tick_t   next;
+  char     err[LCD_ERR_MAX + 1];         /* " 62,FILE NOT FOUND,00,00" */
+  uint8_t  errlen;                       /* 0: no error - path or track */
+  bool     errshow;                      /* error: message (else normal view) */
+  char     name[LCD_NAME_MAX + 1];       /* open file on a FAT drive */
+  uint8_t  namelen;
+} lcd_dpath[MD_MAX_DEVICES];
+
+/* text scrolled in the field of device i: the error message, otherwise
+   the directory plus the name of an open file ("/SPIELE/ZORK.PRG") */
+static bool lcd_err_shown(uint8_t i) {
+  return lcd_dpath[i].errlen && lcd_dpath[i].errshow;
+}
+static uint8_t lcd_path_sep(uint8_t i) {    /* '/' between path and name */
+  return lcd_dpath[i].namelen && lcd_dpath[i].len > 1;
+}
+static uint8_t lcd_scroll_len(uint8_t i) {
+  if (lcd_err_shown(i)) return lcd_dpath[i].errlen;
+  if (!lcd_dpath[i].len) return 0;
+  return lcd_dpath[i].len + lcd_path_sep(i) + lcd_dpath[i].namelen;
+}
+static char lcd_scroll_char(uint8_t i, uint8_t c) {
+  if (c >= lcd_scroll_len(i)) return ' ';
+  if (lcd_err_shown(i)) return lcd_dpath[i].err[c];
+  if (c < lcd_dpath[i].len) return lcd_dpath[i].text[c];
+  c -= lcd_dpath[i].len;
+  if (lcd_path_sep(i)) {
+    if (!c) return '/';
+    c--;
+  }
+  return lcd_dpath[i].name[c];
+}
+static void lcd_scroll_restart(uint8_t i) {
+  lcd_dpath[i].off  = 0;
+  lcd_dpath[i].next = getticks() + LCD_SCROLL_PAUSE;
+}
+
+/* Called from fatops when a file is opened (name) or closed (NULL) */
+void lcd_note_file(const uint8_t *name) {
+  uint8_t i = md_active ? md_cur : 0, n = 0;
+  if (i >= MD_MAX_DEVICES) return;
+  if (name)
+    while (n < LCD_NAME_MAX && name[n]) {
+      uint8_t c = name[n];
+      if (c >= 0xc1 && c <= 0xda) c -= 0x80;      /* shifted PETSCII */
+      lcd_dpath[i].name[n++] = (c >= 32 && c < 127) ? c : '?';
+    }
+  if (n != lcd_dpath[i].namelen || n) {
+    lcd_dpath[i].namelen = n;
+    if (!lcd_dpath[i].errlen) lcd_scroll_restart(i);
+    lcd_dev_dirty = true;
+  }
+}
+
+/* put "/name" in front of the path built from the end of buf */
+static uint8_t lcd_path_prepend(char *buf, uint8_t pos, const uint8_t *name) {
+  uint8_t n = ustrlen(name);
+  if (pos < n + 1) return 0;             /* full: keep the end */
+  pos -= n;
+  memcpy(buf + pos, name, n);
+  buf[--pos] = '/';
+  return pos;
+}
+
+/* Build the path of directory clu on partition part, walking up the ".."
+ * entries like fat_getdirlabel. Only called from handle_lcd (main loop). */
+static uint8_t lcd_build_path(uint8_t part, uint32_t clu, char *out) {
+  char buf[LCD_PATH_MAX + 1];
+  uint8_t pos = LCD_PATH_MAX, depth = 0;
+  uint8_t lfn[_MAX_LFN_LENGTH + 1];
+  FATFS *fs = partition[part].fatfs;
+  DIR dh;
+  FILINFO fi;
+
+  buf[pos] = 0;
+  fi.lfn = lfn;
+  while (clu && depth++ < 16 && pos) {
+    uint32_t parent = 0;
+    bool found = false;
+    /* ".." of this directory gives the parent */
+    if (l_opendir(fs, clu, &dh) != FR_OK) break;
+    while (f_readdir(&dh, &fi) == FR_OK && fi.fname[0] == '.') {
+      if (fi.fname[1] == '.' && fi.fname[2] == 0) { parent = fi.clust; break; }
+    }
+    /* the parent's entry pointing to clu gives the name */
+    if (l_opendir(fs, parent, &dh) != FR_OK) break;
+    while (f_readdir(&dh, &fi) == FR_OK && fi.fname[0]) {
+      if ((fi.fattrib & AM_DIR) && fi.clust == clu && fi.fname[0] != '.') {
+        uint8_t p = lcd_path_prepend(buf, pos, lfn[0] ? lfn : fi.fname);
+        if (!p) { pos = 0; break; }
+        pos = p;
+        found = true;
+        break;
+      }
+    }
+    if (!found) break;
+    clu = parent;
+  }
+  if (pos == LCD_PATH_MAX) buf[--pos] = '/';  /* root */
+  ustrcpy((uint8_t *)out, (uint8_t *)buf + pos);
+  return ustrlen((uint8_t *)out);
+}
+
+/* format character for partition part, ' ' if unknown */
+static char lcd_format_char(uint8_t part) {
+  uint8_t d;
+  if (part >= max_part) return ' ';
+  if (partition[part].fop == &fatops) return lcd_small_digit_char(LG_F);
+  if (partition[part].fop != &d64ops) return ' ';
+  switch (partition[part].imagetype & D64_TYPE_MASK) {
+  case D64_TYPE_DNP: d = LG_P; break;
+  case D64_TYPE_D41: d = LG_4; break;
+  case D64_TYPE_D67: d = LG_4; break;
+  case D64_TYPE_D71: d = LG_7; break;
+  case D64_TYPE_D80: d = LG_0; break;
+  case D64_TYPE_D81: d = LG_1; break;
+  case D64_TYPE_D82: d = LG_2; break;
+  default: return ' ';
+  }
+  return lcd_small_digit_char(d);
+}
+
+/* partition of the last used drive of device i; no fallback to drive 0:
+   a drive without a mapping shows neither track nor format */
+static uint8_t lcd_dev_part(uint8_t i) {
+  uint8_t drive = lcd_dev_drive[i];
+  if (!md_active) return drive;
+  return drive < MD_DRIVES ? md_dev[i].slot[drive] : MD_NO_SLOT;
+}
+
+static uint8_t lcd_dev_addr(uint8_t i) {
+  return md_active ? md_dev[i].address : device_address;
+}
+
+/* one device line (19 columns) */
+static void lcd_put_device(uint8_t i) {
+  uint8_t addr = lcd_dev_addr(i), drive = lcd_dev_drive[i], part = lcd_dev_part(i);
+  bool mapped = part < max_part;
+
+  lcd_putc(addr == lcd_sel_addr ? (char)0xFF : '#');
+  lcd_put_dec(addr, 2);
+  lcd_putc(':');
+  lcd_putc('0' + drive);
+  /* columns 6-18: an error ("62,FILE NOT FOUND,00,00"), otherwise the
+     track of an image or the directory of a FAT drive; scrolled if long */
+  if (lcd_err_shown(i) ||
+      (mapped && partition[part].fop == &fatops && lcd_dpath[i].len)) {
+    for (uint8_t k = 0; k < LCD_PATH_COLS; k++)
+      lcd_putc(lcd_scroll_char(i, lcd_dpath[i].off + k));
+  } else {
+    uint8_t k = 0;
+    if (mapped && partition[part].fop == &d64ops && lcd_dev_track[i]) {
+      lcd_putc(' ');
+      lcd_putc('T');
+      lcd_put_dec(lcd_dev_track[i], 3);
+      k = 5;
+      if (lcd_dev_sec_valid & (1 << i)) { /* sector of the last rest: not
+                                           updated while busy, not removed */
+        lcd_puts_P(PSTR(" S"));
+        lcd_put_dec(lcd_dev_sec_shown[i], 2);
+        k = 9;
+      }
+    }
+    for (; k < LCD_PATH_COLS; k++) lcd_putc(' ');
+  }
+  lcd_putc(lcd_format_char(part));
+}
+
+/* ---- other drives on the IEEE bus (passed through, read along) ---- */
+#  define LCD_FOREIGN_FIRST 4
+#  define LCD_FOREIGN_COUNT 27            /* addresses 4..30 */
+
+static struct {
+  uint8_t seen;                           /* data seen: the drive is there */
+  uint8_t drive;
+  uint8_t maxtrack;
+  uint8_t pending;                        /* track of a U1/B-R, counted once
+                                             the status shows no error */
+  char    type[4];                        /* "8250", "8?50", ... or 0 */
+} lcd_fdev[LCD_FOREIGN_COUNT];
+
+static uint8_t lcd_num(const uint8_t **p, const uint8_t *end) {
+  uint8_t v = 0;
+  while (*p < end && (**p < '0' || **p > '9')) (*p)++;
+  while (*p < end && **p >= '0' && **p <= '9') v = v * 10 + (*(*p)++ - '0');
+  return v;
+}
+
+static void lcd_ftype(uint8_t f, const char *t) {
+  memcpy(lcd_fdev[f].type, t, 4);
+}
+
+/* type from the highest track if nothing better is known */
+static void lcd_ftrack(uint8_t f, uint8_t track) {
+  char *t = lcd_fdev[f].type;
+  if (track <= lcd_fdev[f].maxtrack) return;
+  lcd_fdev[f].maxtrack = track;
+  if (track > 77)
+    lcd_ftype(f, "8250");                 /* also SFD 1001: same format */
+  else if (track > 35 && (!t[0] || t[1] == '?' || t[0] != '8'))
+    lcd_ftype(f, "8?50");
+}
+
+/* forget the other drives (reset of the computer) */
+void lcd_foreign_reset(void) {
+  memset(lcd_fdev, 0, sizeof(lcd_fdev));
+  lcd_dev_dirty = true;
+}
+
+/* Called from ieee.c after reading along with another drive */
+void lcd_sniffed(uint8_t dev, bool talk, uint8_t sa, bool open, const uint8_t *buf, uint8_t n) {
+  const uint8_t *p = buf, *end = buf + n;
+  uint8_t f;
+
+  if (dev < LCD_FOREIGN_FIRST || dev >= LCD_FOREIGN_FIRST + LCD_FOREIGN_COUNT || !n)
+    return;
+  f = dev - LCD_FOREIGN_FIRST;
+  lcd_fdev[f].seen = 1;
+  lcd_mark_selected(dev);
+
+  if (talk) {
+    /* error channel: "NN,TEXT,TT,SS" - after a reset 73 with the DOS */
+    if (sa != 15 || n < 2) goto out;
+    uint8_t code = (buf[0] - '0') * 10 + (buf[1] - '0');
+    if (code == 73) {
+      /* a model number in the text wins, otherwise the DOS version */
+      for (const uint8_t *q = buf; q + 4 <= end; q++)
+        if (q[0] >= '1' && q[0] <= '9' && q[1] >= '0' && q[1] <= '9' &&
+            q[2] >= '0' && q[2] <= '9' && q[3] >= '0' && q[3] <= '9') {
+          lcd_ftype(f, (const char *)q);
+          goto out;
+        }
+      for (const uint8_t *q = buf; q + 3 <= end; q++)
+        if (q[0] == 'V' && q[1] >= '1' && q[1] <= '3') {
+          if (q[2] != '.') { lcd_ftype(f, q[1] == '1' ? "2040" : "4040"); break; }
+          if (q[1] == '1')                    lcd_ftype(f, "2040");
+          else if (q[3] == '0' || q[3] == '1') lcd_ftype(f, "4040");
+          else if (q[3] == '5')               lcd_ftype(f, "8050");
+          else if (q[3] == '6')               lcd_ftype(f, "2031");
+          else if (q[3] == '7')               lcd_ftype(f, "8?50");
+          else if (q[1] == '3')               lcd_ftype(f, "9060");
+          break;
+        }
+    } else if (code < 20) {
+      /* no error: the track of the last block command exists */
+      if (lcd_fdev[f].pending) lcd_ftrack(f, lcd_fdev[f].pending);
+    }
+    lcd_fdev[f].pending = 0;              /* after an error: forget it */
+    goto out;
+  }
+
+  (void)open;                             /* OPEN 15 carries a command too */
+  if (sa != 15) {
+    /* file name: "$1", "1:NAME", "@0:NAME" */
+    lcd_fdev[f].drive = 0;
+    if (n >= 2 && buf[0] == '$' && (buf[1] == '0' || buf[1] == '1'))
+      lcd_fdev[f].drive = buf[1] - '0';
+    for (; p < end; p++)
+      if (*p == ':') {
+        if (p > buf && (p[-1] == '0' || p[-1] == '1')) lcd_fdev[f].drive = p[-1] - '0';
+        break;
+      }
+    goto out;
+  }
+
+  /* command channel */
+  if ((buf[0] == 'U' && n > 1 && (buf[1] == '1' || buf[1] == '2' || buf[1] == 'A' || buf[1] == 'B')) ||
+      (buf[0] == 'B' && n > 2 && buf[1] == '-' && (buf[2] == 'R' || buf[2] == 'W'))) {
+    p = buf + 2;                          /* U1:ch,dr,t,s  B-R ch dr t s */
+    lcd_num(&p, end);
+    uint8_t d = lcd_num(&p, end);
+    uint8_t t = lcd_num(&p, end);
+    if (d <= 1) lcd_fdev[f].drive = d;
+    lcd_fdev[f].pending = t;              /* a probe may ask for a track
+                                             the drive does not have */
+  } else if (n > 1 && (buf[1] == '0' || buf[1] == '1')) {
+    lcd_fdev[f].drive = buf[1] - '0';     /* I1, N1:..., S0:... */
+  }
+out:
+  lcd_dev_dirty = true;
+}
+
+/* format character from the type of another drive */
+static char lcd_ftype_char(uint8_t f) {
+  const char *t = lcd_fdev[f].type;
+  if (!t[0] || t[1] == '?') return ' ';
+  if (!memcmp(t, "8250", 4) || !memcmp(t, "1001", 4)) return lcd_small_digit_char(LG_2);
+  if (!memcmp(t, "8050", 4)) return lcd_small_digit_char(LG_0);
+  if (!memcmp(t, "1571", 4)) return lcd_small_digit_char(LG_7);
+  if (!memcmp(t, "1581", 4)) return lcd_small_digit_char(LG_1);
+  if (!memcmp(t, "4040", 4) || !memcmp(t, "2031", 4) || !memcmp(t, "4031", 4) ||
+      !memcmp(t, "1541", 4)) return lcd_small_digit_char(LG_4);
+  return ' ';
+}
+
+/* "#08:1 488 8250    ²" (19 columns) */
+static void lcd_put_foreign(uint8_t addr) {
+  uint8_t f = addr - LCD_FOREIGN_FIRST;
+  lcd_putc(addr == lcd_sel_addr ? (char)0xFF : '#');
+  lcd_put_dec(addr, 2);
+  lcd_putc(':');
+  lcd_putc('0' + lcd_fdev[f].drive);
+  lcd_puts_P(PSTR(" 488 "));
+  for (uint8_t k = 0; k < 4; k++) lcd_putc(lcd_fdev[f].type[0] ? lcd_fdev[f].type[k] : ' ');
+  lcd_puts_P(PSTR("    "));
+  lcd_putc(lcd_ftype_char(f));
+}
+
+static const char PROGMEM lcd_busname[2][4] = { { 'I','E','E','E' }, { 'I','E','C',' ' } };
+
+/* follow the directories of all FAT drives; true if one changed */
+static bool lcd_path_update(void) {
+  bool changed = false;
+  for (uint8_t i = 0; i < (md_active ? MD_MAX_DEVICES : 1); i++) {
+    uint8_t part = (md_active && !md_dev[i].address) ? MD_NO_SLOT : lcd_dev_part(i);
+    if (part >= max_part || partition[part].fop != &fatops) {
+      if (lcd_dpath[i].len) { lcd_dpath[i].len = 0; changed = true; }
+      continue;
+    }
+    if (part == lcd_dpath[i].part && partition[part].current_dir.fat == lcd_dpath[i].clu &&
+        lcd_dpath[i].len)
+      continue;
+    lcd_dpath[i].part = part;
+    lcd_dpath[i].clu  = partition[part].current_dir.fat;
+    lcd_dpath[i].len  = lcd_build_path(part, lcd_dpath[i].clu, lcd_dpath[i].text);
+    if (!lcd_dpath[i].errlen) lcd_scroll_restart(i);
+    changed = true;
+  }
+  return changed;
+}
+
+/* scroll long directories: pause at both ends; true if one moved */
+static bool lcd_path_scroll(void) {
+  bool moved = false;
+  for (uint8_t i = 0; i < MD_MAX_DEVICES; i++) {
+    if (!time_after(getticks(), lcd_dpath[i].next))
+      continue;
+    if (lcd_dpath[i].errlen && !lcd_dpath[i].errshow) {
+      /* error: after the normal view the message comes again */
+      lcd_dpath[i].errshow = true;
+      lcd_scroll_restart(i);
+      moved = true;
+      continue;
+    }
+    uint8_t len = lcd_scroll_len(i);
+    uint8_t last = len > LCD_PATH_COLS ? len - LCD_PATH_COLS : 0;
+    if (lcd_dpath[i].off >= last) {
+      if (lcd_err_shown(i)) {
+        /* message done: show the normal view for a while */
+        lcd_dpath[i].errshow = false;
+        lcd_dpath[i].off  = 0;
+        lcd_dpath[i].next = getticks() + LCD_ERR_NORMAL;
+        moved = true;
+        continue;
+      }
+      if (!last) continue;                /* fits: nothing to scroll */
+      lcd_dpath[i].off = 0;
+      lcd_dpath[i].next = getticks() + LCD_SCROLL_PAUSE;
+    } else {
+      lcd_dpath[i].off++;
+      lcd_dpath[i].next = getticks() + (lcd_dpath[i].off == last ? LCD_SCROLL_PAUSE : LCD_SCROLL_STEP);
+    }
+    moved = true;
+  }
+  return moved;
+}
+
+
+/* First page: fixed lines for the addresses 8 to 11 (8 + LCD_LINES - 1),
+   whether a drive is there or not. Other addresses follow on later pages. */
+#  define LCD_FIRST_ADDR 8
+
+static void lcd_draw_devices(void) {
+  lcd_path_update();
+  for (uint8_t row = 0; row < LCD_LINES; row++) {
+    uint8_t addr = LCD_FIRST_ADDR + row, i;
+    lcd_locate(0, row);
+    i = md_active ? md_find(addr) : (addr == device_address ? 0 : MD_NO_DEVICE);
+    if (i != MD_NO_DEVICE && i < MD_MAX_DEVICES) {
+      lcd_put_device(i);
+    } else if (active_bus == IEEE488 && lcd_fdev[addr - LCD_FOREIGN_FIRST].seen) {
+      lcd_put_foreign(addr);
+    } else {
+      /* no drive of ours: address only */
+      lcd_putc('#');
+      lcd_put_dec(addr, 2);
+      for (uint8_t k = 3; k < LCD_COLS - 1; k++) lcd_putc(' ');
+    }
+    lcd_locate(LCD_COLS - 1, row);
+    lcd_putc(row < 4 ? pgm_read_byte(&lcd_busname[active_bus == IEC][row]) : ' ');
+  }
+  lcd_dev_dirty = false;
+  lcd_dev_drawn = getticks();
+}
+#else
+void lcd_note_track(uint8_t part, uint8_t track, uint8_t sector) { (void)part; (void)track; (void)sector; }
+void lcd_note_file(const uint8_t *name) { (void)name; }
+void lcd_sniffed(uint8_t dev, bool talk, uint8_t sa, bool open, const uint8_t *buf, uint8_t n) {
+  (void)dev; (void)talk; (void)sa; (void)open; (void)buf; (void)n;
+}
+void lcd_foreign_reset(void) {}
+#endif
+
 void lcd_update_device_addr(void) {
+#ifdef LCD_DEVVIEW
+  lcd_dev_dirty = true;
+  return;
+#endif
   if (lcd_current_screen == SCRN_STATUS) {
     lcd_home();
 #ifdef CONFIG_MULTIDRIVE
@@ -133,8 +675,8 @@ void lcd_update_device_addr(void) {
       uint8_t i, col = 0;
       for (i = 0; i < MD_MAX_DEVICES; i++) {
         if (md_dev[i].address) {
-          lcd_printf("#%d ", md_dev[i].address);
-          col += md_dev[i].address < 10 ? 3 : 4;
+          col += lcd_put_addr(md_dev[i].address) + 1;
+          lcd_putc(' ');
         }
       }
       while (col++ < 16)
@@ -142,13 +684,37 @@ void lcd_update_device_addr(void) {
       return;
     }
 #endif
-    lcd_printf("Device ID: #%d ", device_address);
+    lcd_puts_P(PSTR("Device ID: "));
+    lcd_put_addr(device_address);
+    lcd_putc(' ');
   }
 }
 
 
 void lcd_update_disk_status(void) {
   bool visible = true;
+#ifdef LCD_DEVVIEW
+  /* keep the status text of an error per device; 00-19 and 73 are none */
+  uint8_t i = md_active ? md_cur : 0, n = 0;
+  if (i < MD_MAX_DEVICES) {
+    if (current_error >= 20 && current_error != 73) {
+      lcd_dpath[i].err[n++] = ' ';         /* "#11:0 62,..." not "#11:062" */
+      for (uint8_t k = 0; n < LCD_ERR_MAX && k < CONFIG_ERROR_BUFFER_SIZE &&
+                          error_buffer[k] != 13; k++)
+        lcd_dpath[i].err[n++] = error_buffer[k];
+      /* ",00,00" says nothing (always so on FAT): leave it out */
+      if (n >= 7 && !memcmp(lcd_dpath[i].err + n - 6, ",00,00", 6))
+        n -= 6;
+    }
+    if (n != lcd_dpath[i].errlen || n) {
+      lcd_dpath[i].errlen  = n;
+      lcd_dpath[i].errshow = true;
+      lcd_scroll_restart(i);
+    }
+  }
+  lcd_dev_dirty = true;
+  return;
+#endif
 
   if (lcd_current_screen == SCRN_STATUS) {
     lcd_locate(0, 1);
@@ -177,6 +743,9 @@ void lcd_draw_screen(uint16_t screen) {
   case SCRN_SPLASH:
 #if CONFIG_HARDWARE_VARIANT == HW_PETSDPLUS && LCD_COLS >= 8 && LCD_LINES >= 4
     lcd_load_custom_chars_P(&petsd_logo[0][0]);
+#ifdef LCD_DEVVIEW
+    memset(lcd_glyph_digit, 0, sizeof(lcd_glyph_digit));  /* logo overwrote them */
+#endif
     lcd_locate((LCD_COLS - 8) / 2 + 3, 0);
     for (uint8_t i = 0; i < 4; i++) lcd_putc(i);
     lcd_putc('+');
@@ -197,6 +766,10 @@ void lcd_draw_screen(uint16_t screen) {
     break;
 
   case SCRN_STATUS:
+#ifdef LCD_DEVVIEW
+    lcd_draw_devices();
+    break;
+#endif
     lcd_locate(16, 0);
     if (active_bus == IEC)     lcd_puts_P(PSTR(" IEC"));
     if (active_bus == IEEE488) lcd_puts_P(PSTR("IEEE"));
@@ -233,6 +806,35 @@ void handle_lcd(void) {
   if (lcd_timer) {
     ticks = getticks();
     if (time_before(lcd_timeout, ticks)) menu_select_status();
+  }
+
+#ifdef LCD_DEVVIEW
+  if (lcd_current_screen == SCRN_STATUS && !lcd_timer) {
+    if (lcd_path_update() || lcd_path_scroll())
+      lcd_dev_dirty = true;
+    for (uint8_t i = 0; i < MD_MAX_DEVICES; i++)
+      if (lcd_dev_track[i] && !(lcd_dev_idle & (1 << i)) &&
+          time_after(getticks(), lcd_dev_access[i] + LCD_IDLE_TIME)) {
+        lcd_dev_idle |= 1 << i;           /* came to rest: show the sector */
+        if (!(lcd_dev_sec_valid & (1 << i)) || lcd_dev_sec_shown[i] != lcd_dev_sector[i]) {
+          lcd_dev_sec_shown[i] = lcd_dev_sector[i];
+          lcd_dev_sec_valid |= 1 << i;
+          lcd_dev_dirty = true;
+        }
+      }
+    if (lcd_dev_dirty && time_after(getticks(), lcd_dev_drawn + LCD_DEV_INTERVAL))
+      lcd_draw_devices();
+  }
+#endif
+
+  /* inverted address: follow the bus, clear 1 s after the last access */
+  if (lcd_sel_changed) {
+    lcd_sel_changed = false;
+    lcd_sel_addr = lcd_sel_new;
+    lcd_update_device_addr();
+  } else if (lcd_sel_addr && time_after(getticks(), lcd_sel_time + LCD_SEL_TIMEOUT)) {
+    lcd_sel_addr = lcd_sel_new = 0;
+    lcd_update_device_addr();
   }
 }
 
