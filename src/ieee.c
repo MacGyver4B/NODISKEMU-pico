@@ -73,6 +73,7 @@
 #include "iecrelay.h"
 #endif
 #include "multidrive.h"
+#include "printer.h"
 
 // -------------------------------------------------------------------------
 //  Global variables
@@ -612,6 +613,23 @@ void ieee488_ListenLoop(uint8_t action, uint8_t sa) {
         return;
       }
     }
+  }
+}
+
+
+/* data for the printer: everything goes into the print file */
+static bool prt_listen;
+
+static void prt_ListenLoop(void) {
+  char c;
+
+  for (;;) {
+    uint8_t BusSignals = ieee488_RxByte(&c);
+    if (BusSignals == RX_ATN || BusSignals == RX_IFC)
+      return;
+    if (ieee488_CheckIFC())
+      return;
+    prt_byte(c);
   }
 }
 
@@ -1158,6 +1176,15 @@ void handle_ieee488(void) {
           ieee488_CheckIFC()   ||         // interface clear?
           time_after(getticks(), timeout))// controller gone?
       {
+         // LISTEN to the printer without a secondary address (OPEN4,4):
+         // ATN goes high and the data follows right away, as for
+         // secondary address 0. Checked here, in the same branch, so
+         // ATN rising between two tests cannot release the bus instead.
+         if (prt_listen && !ieee488_ATN_received && ieee488_ATN()) {
+           prt_data(0);
+           prt_ListenLoop();
+           return;
+         }
          // Bus Idle if we're neither listener nor talker - but not when a
          // new ATN cycle has started, its acknowledge must stay on the bus
          if (!ieee488_ListenActive && (ieee488_TalkingDevice == 0)) {
@@ -1169,7 +1196,14 @@ void handle_ieee488(void) {
 
     // DAV low without ATN: a talker's data byte, not a command (the timer
     // ISR can delay us until another device starts talking after the ATN
-    // cycle). Leave it alone and release the bus.
+    // cycle). Leave it alone and release the bus. For the printer without
+    // secondary address it is the first byte of the print data: the PET
+    // can be faster than the wait loop above.
+    if (ieee488_ATN() && prt_listen) {
+      prt_data(0);
+      prt_ListenLoop();
+      return;
+    }
     if (ieee488_ATN()) {
       if (!ieee488_ListenActive && (ieee488_TalkingDevice == 0))
         ieee488_BusIdleUnlessAtn();
@@ -1261,7 +1295,10 @@ void handle_ieee488(void) {
     if (cmd == IEEE_UNLISTEN || cmd == IEEE_UNTALK)
       prim_us = false;
     else if (cmd3 == IEEE_LISTEN || cmd3 == IEEE_TALK)
-      prim_us = md_find(Device) != MD_NO_DEVICE;
+      prim_us = md_find(Device) != MD_NO_DEVICE ||
+                (cmd3 == IEEE_LISTEN && prt_addr && Device == prt_addr);
+    if (cmd == IEEE_UNLISTEN || cmd3 == IEEE_LISTEN || cmd3 == IEEE_TALK)
+      prt_listen = false;
 
     if (cmd == IEEE_UNLISTEN) {           // UNLISTEN
       sniff_dev = 0;
@@ -1278,6 +1315,12 @@ void handle_ieee488(void) {
     } else if (cmd == IEEE_UNTALK) {      // UNTALK
       sniff_dev = 0;
       ieee488_Untalk();
+    } else if (cmd3 == IEEE_LISTEN && prt_addr && Device == prt_addr &&
+               md_find(Device) == MD_NO_DEVICE) {
+      sniff_dev = 0;                      // the printer (printer.c)
+      prt_listen = true;
+      ieee488_ListenActive = false;
+      ieee488_TalkingDevice = 0;
     } else if (cmd3 == IEEE_LISTEN) {     // LISTEN
       sniff_dev = 0;
       if ((dev = md_find(Device)) == MD_NO_DEVICE) {
@@ -1313,7 +1356,10 @@ void handle_ieee488(void) {
         continue;                         // another device's: next command
       if (!ieee488_WaitAtnHigh())         // Wait for ATN high (IFC, timeout)
         return;
-      if (ieee488_ListenActive) {
+      if (prt_listen) {
+        prt_data(sa);
+        prt_ListenLoop();
+      } else if (ieee488_ListenActive) {
         printf("DTA L %d\r\n", sa);
         ieee488_ListenLoop(LL_RECEIVE, sa);
       } else if (ieee488_TalkingDevice) {
@@ -1324,7 +1370,9 @@ void handle_ieee488(void) {
         return;
       }
     } else if (cmd4 == IEEE_CLOSE) {      // CLOSE
-      if (ieee488_ListenActive) {
+      if (prt_listen)
+        prt_close();
+      else if (ieee488_ListenActive) {
         printf("CLO %d\r\n", sa);
         if (sa == 15) {
           free_multiple_buffers(FMB_DEV_USER_CLEAN);
@@ -1342,7 +1390,10 @@ void handle_ieee488(void) {
     } else if (cmd4 == IEEE_OPEN) {       // OPEN
       if (!ieee488_WaitAtnHigh())         // Wait for ATN high (IFC, timeout)
         return;
-      if (ieee488_ListenActive) {
+      if (prt_listen) {
+        prt_open(sa);                     // a new print job, the name
+        ieee488_IgnoreBytes();            // is not printed
+      } else if (ieee488_ListenActive) {
         printf("OPN %d\r\n", sa);
         open_active = true;
         open_sa = sa;
@@ -1365,6 +1416,7 @@ void handle_card_changes(void) {
     // If the disk was changed the buffer contents are useless
     if (disk_state == DISK_CHANGED || disk_state == DISK_REMOVED) {
       free_multiple_buffers(FMB_ALL);
+      prt_reset();
       // FIXME change_init();
       filesystem_init(CHANGE_TO_ROOT_DIRECTORY);
     } else {
@@ -1401,6 +1453,7 @@ void ieee_mainloop(void) {
     // We are allowed to do here whatever we want for any time long
     // as long as the ATN interrupt stays enabled
     handle_card_changes();
+    prt_tick();
     handle_lcd();
     if (handle_buttons()) break; // switch to IEC bus?
   }
