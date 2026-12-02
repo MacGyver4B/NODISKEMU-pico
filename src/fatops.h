@@ -69,5 +69,6 @@ imgtype_t check_imageext(uint8_t *name);
 
 
 void pet2asc(uint8_t *buf);
+void fat_fit_name(uint8_t *dst, const uint8_t *src);
 
 #endif

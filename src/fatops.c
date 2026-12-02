@@ -283,6 +283,32 @@ static bool is_valid_fat_char(const uint8_t c) {
   return (strchr("\"*,/\\:=?@<>|", c) == NULL ? true : false);
 }
 
+/**
+ * fat_fit_name - copy a file name, shortened to a CBM name if needed
+ * @dst: destination, CBM_NAME_LENGTH+1 bytes
+ * @src: long or short file name
+ *
+ * A name longer than 16 characters keeps its beginning, a '~' (shown as
+ * the pi character), the last four characters before the extension and
+ * the extension, e.g. "Waterloo2-Language-No6702-1.d64" becomes
+ * "Waterlo~02-1.d64", so that numbered disks of a set still differ.
+ * (Andy)
+ */
+void fat_fit_name(uint8_t *dst, const uint8_t *src) {
+  uint8_t len = ustrlen(src);
+
+  if (len <= CBM_NAME_LENGTH) {
+    ustrcpy(dst, src);
+    return;
+  }
+  uint8_t extlen = (len >= 6 && src[len - 4] == '.') ? 4 : 0;
+  uint8_t head   = CBM_NAME_LENGTH - extlen - 5;
+  memcpy(dst, src, head);
+  dst[head] = '~';
+  memcpy(dst + head + 1, src + len - extlen - 4, 4 + extlen);
+  dst[CBM_NAME_LENGTH] = 0;
+}
+
 /* PETSCII characters that stand for themselves in a FAT name; every other
    one is written as {$xx} (see fat_encode_name) */
 static bool fat_name_char_ok(uint8_t c) {
@@ -1207,14 +1233,11 @@ int8_t fat_readdir(dh_t *dh, cbmdirent_t *dent) {
     }
   }
 
-  /* Copy file name into dirent if it fits */
+  /* Copy file name into dirent, long names shortened to 16 characters
+     (after {$xx} is decoded: PC -> card -> CBM name) */
   if (dent->opstype != OPSTYPE_FAT_X00) {
     fat_decode_name(nameptr, nameptr == finfo.lfn);
-    if (ustrlen(nameptr) > CBM_NAME_LENGTH) {
-      ustrcpy(dent->name, finfo.fname);
-    } else {
-      ustrcpy(dent->name, nameptr);
-    }
+    fat_fit_name(dent->name, nameptr);
 
     ptr = dent->name;
     while (*ptr) {
