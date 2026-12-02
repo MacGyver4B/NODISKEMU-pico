@@ -1229,8 +1229,11 @@ int8_t fat_readdir(dh_t *dh, cbmdirent_t *dent) {
       uint8_t *dot = ustrrchr(nameptr, '.');
       typechar = 'P';
       if (dot && (dot[1] | 0x20) == 'p' && (dot[2] | 0x20) == 'r' &&
-          (dot[3] | 0x20) == 't' && !dot[4])
+          (dot[3] | 0x20) == 't' && !dot[4]) {
         typechar = 'S';
+        if (globalflags & EXTENSION_HIDING)
+          *dot = 0;                       /* like .SEQ */
+      }
     }
 
   notp00:

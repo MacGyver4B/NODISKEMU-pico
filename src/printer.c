@@ -19,12 +19,14 @@
    printer.c: printer emulation, print jobs as files on the card
 
    A line "4 = printer:/PRINT" in PETSD2.CFG makes address 4 a printer.
-   Everything sent to it goes into files PRINT001.PRT, PRINT002.PRT, ...
-   in that directory: an OPEN with a name starts a new file (OPEN and
-   CLOSE without a name never reach the bus), everything else, also after
-   a CLOSE, is appended to the last one. After two seconds without data
-   the file is closed, so a print job that never ends with a CLOSE is on
-   the card all the same; further data is appended.
+   Everything sent to it goes into files in that directory, named after
+   the date and time when a clock is fitted (20261202-193305.PRT), else
+   PRINT001.PRT, PRINT002.PRT, ... A new file starts with an OPEN with a
+   name (OPEN and CLOSE without a name never reach the bus) and when data
+   comes after 30 seconds without any; everything else, also after a
+   CLOSE, is appended to the last file. Two seconds after the last byte
+   the file is written to the card, so a print job that never ends with
+   a CLOSE is on the card all the same.
 
    The files hold the bytes as sent, PETSCII with all control codes,
    with one escape: 0x00 0x00 is a 0 byte, 0x00 0x60+n says that the
@@ -41,9 +43,12 @@
 #include "buffers.h"
 #include "ff.h"
 #include "timer.h"
+#include "rtc.h"
+#include "progmem.h"
 #include "printer.h"
 
-#define PRT_IDLE           MS_TO_TICKS(2000)
+#define PRT_IDLE           MS_TO_TICKS(2000)    /* file to the card */
+#define PRT_NEW_JOB        MS_TO_TICKS(30000)   /* next data: new file */
 #define BUFFER_SYS_PRINTER (BUFFER_SEC_SYSTEM + 5)
 #define PRT_MAX_JOBS       999
 
@@ -51,18 +56,47 @@ uint8_t prt_addr;                  /* bus address, 0: no printer */
 
 static FATFS    *prt_fs;
 static uint32_t  prt_dir;          /* directory of the job files */
-static uint16_t  prt_num;          /* current job file, 0: none yet */
+static bool      prt_have;         /* a job file to append to */
+static bool      prt_fresh;        /* 30 s without data: next data, new file */
 static uint16_t  prt_next;         /* first number for a new job, 0: search */
 static uint8_t   prt_sa = 0xff;    /* secondary address last written */
 static buffer_t *prt_buf;          /* open job file, NULL: closed */
 static tick_t    prt_last;         /* time of the last byte */
 
-static uint8_t   prt_name[] = "PRINT000.PRT";
+static uint8_t   prt_name[20];     /* name of the current job file */
 
+static uint8_t *put_dec(uint8_t *p, uint8_t v) {
+  *p++ = '0' + v / 10;
+  *p++ = '0' + v % 10;
+  return p;
+}
+
+/* PRINTnnn.PRT */
 static void set_name(uint16_t n) {
+  memcpy_P(prt_name, PSTR("PRINT000.PRT"), 13);
   prt_name[5] = '0' + n / 100;
   prt_name[6] = '0' + n / 10 % 10;
   prt_name[7] = '0' + n % 10;
+}
+
+/* 20261202-193305.PRT from the clock, false without one */
+static bool set_time_name(void) {
+  struct tm t;
+  uint8_t *p = prt_name;
+
+  if (rtc_state != RTC_OK)
+    return false;
+  read_rtc(&t);
+  p = put_dec(p, 19 + t.tm_year / 100);
+  p = put_dec(p, t.tm_year % 100);
+  p = put_dec(p, t.tm_mon + 1);
+  p = put_dec(p, t.tm_mday);
+  *p++ = '-';
+  p = put_dec(p, t.tm_hour);
+  p = put_dec(p, t.tm_min);
+  p = put_dec(p, t.tm_sec);
+  memcpy_P(p, PSTR(".PRT"), 5);
+  return true;
 }
 
 /* the buffer may have been freed under us (card change) */
@@ -93,7 +127,7 @@ static void file_close(void) {
   prt_buf = NULL;
 }
 
-/* open job file prt_num: a new one or the existing one to append */
+/* open job file prt_name: a new one or the existing one to append */
 static FRESULT file_open(bool create) {
   buffer_t *b;
   FRESULT   res;
@@ -105,7 +139,6 @@ static FRESULT file_open(bool create) {
   b->sticky    = 1;                  /* survives the cleanup after UNLISTEN */
   b->position  = 0;
   prt_fs->curr_dir = prt_dir;
-  set_name(prt_num);
   res = f_open(prt_fs, &b->pvt.fat.fh, prt_name,
                FA_WRITE | (create ? FA_CREATE_NEW : FA_OPEN_EXISTING));
   if (res == FR_OK && !create)
@@ -123,6 +156,14 @@ static void new_job(void) {
   FILINFO fi;
 
   file_close();
+  prt_have  = false;
+  prt_fresh = false;
+  prt_sa    = 0xff;
+  if (set_time_name() && file_open(true) == FR_OK) {
+    prt_have = true;
+    return;
+  }
+  /* no clock (or two jobs in one second): PRINTnnn.PRT */
   if (prt_next == 0) {
     /* first job since start or card change: first free number */
     fi.lfn = NULL;
@@ -134,11 +175,14 @@ static void new_job(void) {
     }
   }
   while (prt_next <= PRT_MAX_JOBS) {
-    prt_num = prt_next++;
-    if (file_open(true) != FR_EXIST)
+    FRESULT res;
+    set_name(prt_next++);
+    res = file_open(true);
+    if (res == FR_OK)
+      prt_have = true;
+    if (res != FR_EXIST)
       break;
   }
-  prt_sa = 0xff;
 }
 
 void prt_configure(FATFS *fs, uint32_t dir, uint8_t addr) {
@@ -146,7 +190,7 @@ void prt_configure(FATFS *fs, uint32_t dir, uint8_t addr) {
   prt_fs   = fs;
   prt_dir  = dir;
   prt_addr = addr;
-  prt_num  = 0;
+  prt_have = false;
   prt_next = 0;
 }
 
@@ -163,7 +207,7 @@ void prt_data(uint8_t sa) {
   if (!prt_fs)
     return;
   if (!file_is_open()) {
-    if (prt_num == 0 || file_open(false) != FR_OK)
+    if (!prt_have || prt_fresh || file_open(false) != FR_OK)
       new_job();
     if (!file_is_open())
       return;
@@ -189,15 +233,19 @@ void prt_close(void) {
   file_close();
 }
 
-/* from the main loop: a pause in the data puts the file on the card */
+/* from the main loop: a pause in the data puts the file on the card,
+   a long pause ends the print job (checked here, before the tick
+   counter can wrap) */
 void prt_tick(void) {
   if (prt_buf && time_after(getticks(), prt_last + PRT_IDLE))
     file_close();
+  if (prt_have && !prt_fresh && time_after(getticks(), prt_last + PRT_NEW_JOB))
+    prt_fresh = true;
 }
 
 /* card change: the buffers are gone, numbers start again */
 void prt_reset(void) {
   prt_buf  = NULL;
-  prt_num  = 0;
+  prt_have = false;
   prt_next = 0;
 }

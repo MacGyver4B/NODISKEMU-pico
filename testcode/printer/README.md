@@ -24,3 +24,17 @@ the program with the output still redirected, as on the PET).
 
 The test waits 3 s before "#end": -screenexit stops the simulation at
 once, the file is written to the card 2 s after the last byte.
+
+## 30 s rule and clock names (p30.bas)
+
+Prints "one", waits 32 s, then "two" and "three" (two nameless OPENs).
+Result 2026-12-02 on the petSD+ (petsdsim with `-p`, so the panel and
+its DS3231 run; PSD_RTC_START=1795370400) and the petSD2 (psd2sim):
+
+    20261122-180013.PRT  00 60 "ONE" 0D
+    20261122-180045.PRT  00 60 "TWO" 0D "THREE" 0D
+
+Without a clock (petsdsim without `-p`): PRINT001.PRT and PRINT002.PRT
+with the same contents. psd2sim always has a clock, so pt.bas finds no
+PRINT002 there and reports 13 instead of 78; the print files themselves
+match the petSD+.
