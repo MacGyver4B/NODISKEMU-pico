@@ -1451,9 +1451,13 @@ static void rom_menu_main(uint8_t y) {
 /* Long file names in the browser (after Andy's patch 0009): when a FAT
  * entry whose listed name may have been shortened stays highlighted for
  * a second, its full name scrolls through the name field of that line.
- * Names longer than LCD_LNAME_MAX keep their end (with the extension);
- * the start is what the shortened name shows anyway. */
-#define LCD_LNAME_MAX  40
+ * On the AVR, names longer than LCD_LNAME_MAX keep their end (with the
+ * extension); the start is what the shortened name shows anyway. */
+#ifdef __AVR__
+#  define LCD_LNAME_MAX 40              /* RAM is short on the AVR */
+#else
+#  define LCD_LNAME_MAX _MAX_LFN_LENGTH /* Pico: the whole name */
+#endif
 #define LCD_LNAME_WAIT MS_TO_TICKS(1000)
 
 static struct {
