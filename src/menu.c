@@ -300,6 +300,7 @@ void lcd_note_track(uint8_t part, uint8_t track, uint8_t sector) {
   }
 }
 
+#ifdef CONFIG_XIMG
 /* X-IMG data phase: progress in the line of the floppy (dev 0 = none) */
 static uint8_t lcd_xi_dev, lcd_xi_track, lcd_xi_last;
 static char    lcd_xi_dir;
@@ -316,6 +317,7 @@ void lcd_ximg_progress(uint8_t dev, char dir, uint8_t track, uint8_t last) {
   else
     lcd_dev_dirty = true;
 }
+#endif
 
 static void lcd_put_dec(uint8_t v, uint8_t digits) {
   if (digits > 2) lcd_putc('0' + v / 100);
@@ -706,6 +708,7 @@ static void lcd_draw_devices(void) {
     uint8_t addr = LCD_FIRST_ADDR + row, i;
     lcd_locate(0, row);
     i = md_active ? md_find(addr) : (addr == device_address ? 0 : MD_NO_DEVICE);
+#ifdef CONFIG_XIMG
     if (lcd_xi_dev && addr == lcd_xi_dev) {
       /* #10 X-IMG B 055/154 */
       lcd_putc('#');
@@ -716,7 +719,9 @@ static void lcd_draw_devices(void) {
       lcd_put_dec(lcd_xi_track, 3);
       lcd_putc('/');
       lcd_put_dec(lcd_xi_last, 3);
-    } else if (i != MD_NO_DEVICE && i < MD_MAX_DEVICES) {
+    } else
+#endif
+    if (i != MD_NO_DEVICE && i < MD_MAX_DEVICES) {
       lcd_put_device(i);
     } else if (active_bus == IEEE488 && lcd_fdev[addr - LCD_FOREIGN_FIRST].seen) {
       lcd_put_foreign(addr);
@@ -733,9 +738,11 @@ static void lcd_draw_devices(void) {
   lcd_dev_drawn = getticks();
 }
 #else
+#  ifdef CONFIG_XIMG
 void lcd_ximg_progress(uint8_t dev, char dir, uint8_t track, uint8_t last) {
   (void)dev; (void)dir; (void)track; (void)last;
 }
+#  endif
 void lcd_note_track(uint8_t part, uint8_t track, uint8_t sector) { (void)part; (void)track; (void)sector; }
 void lcd_note_file(const uint8_t *name) { (void)name; }
 void lcd_sniffed(uint8_t dev, bool talk, uint8_t sa, bool open, const uint8_t *buf, uint8_t n) {
