@@ -406,6 +406,29 @@ If the path of drive 1 does not exist or is rejected, that drive reports
 device is missing. If no device is usable, the legacy single drive mode
 with the EEPROM address is used.
 
+### Printer ###
+
+A line `<address> = printer:<path>` makes an address a printer whose
+output goes into files on the card, e.g. `4 = printer:/PRINT` (IEEE bus;
+addresses 4 to 30, a drive at the same address takes precedence). The
+directory must exist, otherwise the root directory is used. Like a real
+printer it only listens: there is no error channel.
+
+Print jobs are written as PRINT001.PRT, PRINT002.PRT, ... A new file is
+started by an OPEN with a name (`OPEN4,4,0,"TITLE"`, the name is not
+printed). An OPEN without a name and its CLOSE never reach the bus, so
+everything else, also after a CLOSE, is appended to the last file;
+nothing gets lost when a program never closes the printer. Two seconds
+after the last byte the file is written to the card.
+
+The files hold the bytes as sent (PETSCII with all control codes) with
+one escape: 0x00 0x00 is a 0 byte, 0x00 0x60+n means that the following
+bytes came on secondary address n (0 upper case/graphics, 7 upper/lower
+case on the Commodore printers; no secondary address counts as 0). It is
+written at the start of a file and whenever the secondary address
+changes. In a directory listing a .PRT file shows as SEQ, so it can be
+read back with OPEN ...,S,R.
+
 ### Drive numbers ###
 
 With `PETSD2.CFG` active, the number in front of the colon is the drive

@@ -55,7 +55,7 @@ add_executable(petsd2
   ${NDE}/rp2350/i2c.c ${NDE}/rp2350/i2c_hw.c ${NDE}/rp2350/arch-eeprom.c
 )
 if(PSD2_MD)
-  target_sources(petsd2 PRIVATE ${NDE}/multidrive.c)
+  target_sources(petsd2 PRIVATE ${NDE}/multidrive.c ${NDE}/printer.c)
 endif()
 # Bedienung wie beim petSD+ (LCD 20x4, Menue, Tasten an ADC7)
 if(PSD2_LCD)

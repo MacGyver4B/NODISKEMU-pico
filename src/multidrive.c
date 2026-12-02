@@ -48,6 +48,7 @@
 #include "ustring.h"
 #include "utils.h"
 #include "multidrive.h"
+#include "printer.h"
 
 uint8_t     md_active;
 md_device_t md_dev[MD_MAX_DEVICES];
@@ -348,6 +349,51 @@ static uint8_t apply_line(uint8_t *line, uint8_t slot) {
   }
 
   dev->slot[h.drive] = slot;
+  return 1;
+}
+
+/**
+ * prt_line - a printer line of the configuration file
+ * @line: 0-terminated line, ASCII
+ * @slot: a free partition slot, used for a moment to find the directory
+ *
+ * "4 = printer:/PRINT" makes address 4 a printer that writes its print
+ * jobs into /PRINT (the root directory if the path is empty or does not
+ * exist). Returns 1 for a printer line, 0 for anything else.
+ */
+static uint8_t prt_line(uint8_t *line, uint8_t slot) {
+  static const PROGMEM uint8_t key[] = "printer:";
+  uint8_t addr = 0, *p = line, i;
+
+  while (*p == ' ' || *p == '\t') p++;
+  if (!isdigit(*p))
+    return 0;
+  while (isdigit(*p) && addr < 100)
+    addr = addr * 10 + *p++ - '0';
+  while (*p == ' ' || *p == '\t') p++;
+  if (*p++ != '=')
+    return 0;
+  while (*p == ' ' || *p == '\t') p++;
+  for (i = 0; i < sizeof(key) - 1; i++)
+    if ((p[i] | 0x20) != pgm_read_byte(key + i))
+      return 0;
+  p += sizeof(key) - 1;
+  strip_trailing(p);
+  if (addr < 4 || addr > 30)
+    return 1;
+
+  partition[slot].fatfs           = &fatvol[0];
+  partition[slot].fop             = &fatops;
+  partition[slot].current_dir.fat = 0;
+  if (*p && resolve_path(slot, p))
+    partition[slot].current_dir.fat = 0;
+  if (partition[slot].fop != &fatops) {     /* an image: not for printing */
+    image_unmount(slot);
+    partition[slot].fop = &fatops;
+    partition[slot].current_dir.fat = 0;
+  }
+  set_error(ERROR_OK);
+  prt_configure(&fatvol[0], partition[slot].current_dir.fat, addr);
   return 1;
 }
 
@@ -681,6 +727,7 @@ static void md_load(uint8_t prev_address) {
 
   md_active = 0;
   md_cur    = 0;
+  prt_configure(NULL, 0, 0);
   memset(md_dev, 0, sizeof(md_dev));
   for (i = 0; i < MD_MAX_DEVICES; i++)
     md_dev[i].slot[0] = md_dev[i].slot[1] = MD_NO_SLOT;
@@ -715,7 +762,8 @@ static void md_load(uint8_t prev_address) {
   pos      = 0;
 
   while (slots < MD_MAX_SLOTS && read_line(&fh, &pos))
-    slots += apply_line(command_buffer, slots);
+    if (!prt_line(command_buffer, slots))
+      slots += apply_line(command_buffer, slots);
 
   f_close(&fh);
 

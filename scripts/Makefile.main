@@ -110,7 +110,7 @@ ifeq ($(CONFIG_HAVE_EEPROMFS),y)
 endif
 
 ifeq ($(CONFIG_MULTIDRIVE),y)
-  SRC += multidrive.c
+  SRC += multidrive.c printer.c
 endif
 
 # Additional hardware support enabled in the config file

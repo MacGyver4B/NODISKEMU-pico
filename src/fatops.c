@@ -1224,8 +1224,13 @@ int8_t fat_readdir(dh_t *dh, cbmdirent_t *dent) {
         dent->pvt.fat.recordlen = take_rs_tag(nameptr);
 
     } else { /* ext == EXT_UNKNOWN or EXT_IS_TYPE but hiding disabled */
-      /* Unknown extension: PRG */
+      /* Unknown extension: PRG; a print file of the printer emulation
+         (.PRT) is SEQ, so the PET can read it back */
+      uint8_t *dot = ustrrchr(nameptr, '.');
       typechar = 'P';
+      if (dot && (dot[1] | 0x20) == 'p' && (dot[2] | 0x20) == 'r' &&
+          (dot[3] | 0x20) == 't' && !dot[4])
+        typechar = 'S';
     }
 
   notp00:
