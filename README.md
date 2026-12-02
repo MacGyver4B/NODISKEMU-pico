@@ -512,11 +512,14 @@ of this document.
 REL files
 ---------
 
-Partial REL file support is implemented. It should work fine for existing
-files, but creating new files and/or adding records to existing files
-may fail. REL files in disk images are not supported yet, only as files
-on a FAT medium. When x00 support is disabled the first byte of a REL
-file is assumed to be the record length.
+REL files work in disk images (side sectors, super side sector on
+D81/D82, see the DOS rules in d64ops.c; D67 has none) and on FAT. On FAT
+they are R00 files (default, the record length in the x00 header) or,
+without x00, `name[rsNN].rel` with the record length in the name and the
+records without any header (the same as CIT writes them). Like the
+drives, a new or grown file is filled with empty records ($FF) up to the
+end of its last 254 byte block. Old files `NAME.REL` with the record
+length in their first byte can still be read.
 
 
 Large buffers
@@ -1033,15 +1036,29 @@ files on FAT are written with an x00 header and extension or not.
 Possible values for num are:
 
 
-        0: Never write x00 format files.
+        0: Never write x00 format files (SEQ/USR/REL with extension)
         1: Write x00 format files for SEQ/USR/REL, but not for PRG
-        2: Always write x00 format files.
+        2: Always write x00 format files (default)
         3: Use SEQ/USR/REL file extensions, no x00 header
         4: Same as 3, but also for PRG
 
 If you set mode 3 or 4, extension hiding is automatically enabled.
 This setting can be saved in the EEPROM using XW, the default
-value is 0.
+value is 2 with extension hiding (XE+): an x00 file keeps the full CBM
+name, its type and the record length. A setting already stored in the
+EEPROM stays.
+
+Without x00 (modes 0, 3, 4 and PRG in mode 1) the CBM name is written as
+a FAT name: unshifted letters as a-z, shifted ones as A-Z, every
+character without an exact counterpart as `{$xx}` with its PETSCII code
+(graphics, Shift-Space, pound, arrows, `" * , / : < = > ? \ |`, `[` and a
+blank or dot at the start or end), never as a similar looking character.
+SEQ and USR get `.SEQ`/`.USR`, REL files `name[rsNN].rel`, PRG `.PRG` in
+mode 4. Reading turns `{$xx}` back into the same bytes, so a file moves
+between card, PC and CIT without loss. Shifted letters in a name that
+FAT keeps as 8.3 only (no long name) are written as `{$xx}` too, since
+8.3 names lose upper/lower case. If the FAT name exists already (FAT
+does not tell A from a), that file is written as x00.
 
 For compatibility with existing programs that write D64 files,
 PRG files that have D64, D41, D71, D81, D80, D82 or DNP as an extension

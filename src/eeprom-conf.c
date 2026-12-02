@@ -101,8 +101,9 @@ void read_configuration(void) {
   bool rewrite_required = false;
 
   /* Set default values */
-  globalflags         |= POSTMATCH;            /* Post-* matching enabled */
-  file_extension_mode  = 0;                    /* Never write x00 format files */
+  globalflags         |= POSTMATCH |           /* Post-* matching enabled */
+                         EXTENSION_HIDING;     /* .PRG/.SEQ/... hidden     */
+  file_extension_mode  = 2;                    /* Always x00 (as CIT)      */
   set_drive_config(get_default_driveconfig()); /* Set the default drive configuration */
   memset(rom_filename, 0, sizeof(rom_filename));
 
@@ -118,8 +119,8 @@ void read_configuration(void) {
   size = eeprom_read_word(&storedconfig.structsize);
   printf("%d/%d bytes read from EEPROM\n", size, sizeof(storedconfig));
 
-  /* write, then abort if the size bytes are not set */
-  if (size == 0xffff) {
+  /* write, then abort if the size bytes are not set (erased or empty) */
+  if (size == 0xffff || size == 0) {
     write_configuration();
     return;
   }

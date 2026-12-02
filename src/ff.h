@@ -80,8 +80,9 @@
 /* Note that if _USE_LFN_DBCS is set, this value    */
 /* represents the characters needed, not bytes      */
 #ifdef CONFIG_MULTIDRIVE
-/* multi-drive: the drives menu writes full long names to PETSD2.CFG */
-#  define _MAX_LFN_LENGTH 64
+/* multi-drive: the drives menu writes full long names to PETSD2.CFG;
+   names without x00 hold {$xx} escapes and a [rsNN] tag: 16 * 5 + 11 */
+#  define _MAX_LFN_LENGTH 96
 #else
 #  define _MAX_LFN_LENGTH 20
 #endif

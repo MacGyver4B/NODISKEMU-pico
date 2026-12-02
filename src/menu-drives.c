@@ -317,7 +317,7 @@ static void add_device(void) {
 /* The picker reads the FAT volume directly, so the drives keep their */
 /* current directories and images while the user looks around.       */
 
-#define PICK_DEPTH    8               /* directory levels below the root */
+#define PICK_DEPTH    6               /* directory levels below the root (fits 256 bytes with a 96 char LFN) */
 #define PICK_FIXED    3               /* back, use, parent               */
 #define ROW_P_BACK    0
 #define ROW_P_USE     1
