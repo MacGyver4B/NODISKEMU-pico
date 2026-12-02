@@ -47,4 +47,6 @@ void file_open_previous(void);
 /* Parses a filename in command_buffer and opens that file */
 void file_open(uint8_t secondary);
 
+uint8_t *append_free_share(uint8_t *p, uint8_t part, uint16_t blocks);
+
 #endif

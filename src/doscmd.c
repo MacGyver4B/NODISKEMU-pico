@@ -1044,99 +1044,136 @@ static void parse_changepart(void) {
 }
 
 
-/* ------------ */
-/*  D commands  */
-/* ------------ */
-static void parse_direct(void) {
+/* ------------------------------------------- */
+/*  D - Duplicate (CBM DOS 2: D1=0, BACKUP)     */
+/* ------------------------------------------- */
+/* Copies a whole disk image onto another image of the same type and
+ * size, sector by sector: "D1=0" (drive 0 to drive 1) or, between any
+ * two drives, "D11.0=8.1". Errors: 31 without '=', 74 for a drive that
+ * is not there, 64 if the drives are not two images of the same type
+ * and size (or the same drive), 26 if the target is write protected. */
+static void parse_duplicate(void) {
+  uint8_t *p = command_buffer + 1;
+  uint8_t dst, src;
   buffer_t *buf;
-  uint8_t drive;
-  uint32_t sector;
-  DRESULT res;
+  DWORD size, ofs;
 
-  /* This also guards against attempts to use the old Duplicate command. */
-  /* Its syntax is D1=0, so buffer[2] would never have a value that is   */
-  /* a valid secondary address.                                          */
-  buf = find_buffer(command_buffer[2]);
-  if (!buf) {
-    set_error(ERROR_NO_CHANNEL);
+  clean_cmdbuffer();
+  dst = parse_partition(&p);
+  if (*p++ != '=') {
+    set_error(ERROR_SYNTAX_UNABLE);
+    return;
+  }
+  src = parse_partition(&p);
+  if (*p) {
+    set_error(ERROR_SYNTAX_UNABLE);
+    return;
+  }
+  if (dst >= max_part || src >= max_part) {
+    set_error(ERROR_DRIVE_NOT_READY);
     return;
   }
 
-  if (buf->pvt.buffer.size > 1) {
-    uint8_t oldsec = buf->secondary;
-    buf->secondary = BUFFER_SEC_CHAIN - oldsec;
-    buf = buf->pvt.buffer.first;
-    buf->secondary = oldsec;
+  size = partition[src].imagehandle.fsize;
+  if (dst == src ||
+      partition[src].fop != &d64ops || partition[dst].fop != &d64ops ||
+      partition[src].imagetype != partition[dst].imagetype ||
+      partition[dst].imagehandle.fsize != size) {
+    set_error(ERROR_FILE_TYPE_MISMATCH);
+    return;
+  }
+  if (!(partition[dst].imagehandle.flag & FA_WRITE)) {
+    set_error(ERROR_WRITE_PROTECT);
+    return;
   }
 
-  buf->position = 0;
-  buf->lastused = 255;
+  /* cached BAM sectors: write back the source, forget the target */
+  d64_bam_commit();
+  d64_bam_forget(dst);
 
-  drive = command_buffer[3];
-  sector = *((uint32_t *)(command_buffer+4));
-
-  switch (command_buffer[1]) {
-  case 'I':
-    /* Get information */
-    memset(buf->data,0,256);
-    if (disk_getinfo(drive, command_buffer[4], buf->data) != RES_OK) {
-      set_error(ERROR_DRIVE_NOT_READY);
-      return;
-    }
-    break;
-
-  case 'R':
-    /* Read sector */
-    if (buf->pvt.buffer.size < 2) { // FIXME: Assumes 512-byte sectors
-      set_error(ERROR_BUFFER_TOO_SMALL);
-      return;
-    }
-    res = disk_read(drive, buf->data, sector, 1);
-    switch (res) {
-    case RES_OK:
-      return;
-
-    case RES_ERROR:
-      set_error(ERROR_READ_NOHEADER); // Any random READ ERROR
-      return;
-
-    case RES_PARERR:
-    case RES_NOTRDY:
-    default:
-      set_error_ts(ERROR_DRIVE_NOT_READY,res,0);
-      return;
-    }
-
-  case 'W':
-    /* Write sector */
-    if (buf->pvt.buffer.size < 2) { // FIXME: Assumes 512-byte sectors
-      set_error(ERROR_BUFFER_TOO_SMALL);
-      return;
-    }
-    res = disk_write(drive, buf->data, sector, 1);
-    switch(res) {
-    case RES_OK:
-      return;
-
-    case RES_WRPRT:
-      set_error(ERROR_WRITE_PROTECT);
-      return;
-
-    case RES_ERROR:
-      set_error(ERROR_WRITE_VERIFY);
-      return;
-
-    case RES_NOTRDY:
-    case RES_PARERR:
-    default:
-      set_error_ts(ERROR_DRIVE_NOT_READY,res,0);
-      return;
-    }
-
-  default:
-    set_error(ERROR_SYNTAX_UNABLE);
-    break;
+  buf = alloc_buffer();
+  if (!buf)
+    return;
+  for (ofs = 0; ofs < size; ofs += 256) {
+    uint16_t n = size - ofs > 256 ? 256 : size - ofs;
+    if (image_read(src, ofs, buf->data, n) ||
+        image_write(dst, ofs, buf->data, n, ofs + n >= size))
+      break;
   }
+  free_buffer(buf);
+}
+
+
+/* ------------------------------------------------------------- */
+/*  $ - count directory entries, blocks free in the message      */
+/* ------------------------------------------------------------- */
+/* PRINT#15,"$[drive][:pattern[=type]]" answers like LOAD"$" would end:
+ *   00,65535 BLOCKS FREE. 45.67%,tt,ss
+ * with tt*256+ss entries matching (hidden ones not counted), so
+ * "$:NAME" tells if a file is there. */
+static void parse_dircount(void) {
+  path_t path;
+  dh_t dh;
+  cbmdirent_t dent;
+  uint8_t *name, *p, type = 0;
+  uint16_t count = 0, blocks;
+  int8_t res;
+
+  clean_cmdbuffer();
+  /* "$1" or "$11.0" alone: a drive, as with LOAD"$1" */
+  p = command_buffer + 1;
+  if (*p && !ustrchr(p, ':')) {
+    while (isdigit(*p) || *p == '.') p++;
+    if (!*p) {
+      *p++ = ':';
+      *p = 0;
+    }
+  }
+  if (parse_path(command_buffer + 1, &path, &name, 0))
+    return;
+
+  p = ustrchr(name, '=');
+  if (p) {
+    *p++ = 0;
+    switch (*p) {
+    case 'S': type = TYPE_SEQ; break;
+    case 'P': type = TYPE_PRG; break;
+    case 'U': type = TYPE_USR; break;
+    case 'R': type = TYPE_REL; break;
+    case 'C': type = TYPE_CBM; break;
+    case 'B':
+    case 'D': type = TYPE_DIR; break;
+    default:
+      set_error(ERROR_SYNTAX_UNABLE);
+      return;
+    }
+  }
+
+  if (opendir(&dh, &path))
+    return;
+  while ((res = next_match(&dh, *name ? name : NULL, NULL, NULL, type, &dent)) == 0)
+    if (count < 65535) count++;
+  if (res > 0)
+    return;
+
+  blocks = disk_free(path.part);
+  set_error_ts(ERROR_OK, count >> 8, count & 0xff);
+
+  /* "00, OK,tt,ss" -> "00,<blocks> BLOCKS FREE.[ xx.yy%],tt,ss" */
+  uint8_t tail[10];
+  p = ustrchr(error_buffer + 3, ',');
+  ustrcpy(tail, p);
+  p = error_buffer + 3;
+  {
+    uint8_t d[5], n = 0;
+    uint16_t b = blocks;
+    do { d[n++] = '0' + b % 10; b /= 10; } while (b);
+    while (n) *p++ = d[--n];
+  }
+  memcpy_P(p, PSTR(" BLOCKS FREE."), 13);
+  p = append_free_share(p + 13, path.part, blocks);
+  ustrcpy(p, tail);
+  buffers[ERRORBUFFER_IDX].lastused = p - error_buffer + ustrlen(tail) - 1;
 }
 
 
@@ -2379,8 +2416,13 @@ void parse_doscommand(void) {
     break;
 
   case 'D':
-    /* Direct sector access (was duplicate in CBM drives) */
-    parse_direct();
+    /* Duplicate */
+    parse_duplicate();
+    break;
+
+  case '$':
+    /* count directory entries, blocks free */
+    parse_dircount();
     break;
 
   case 'G':

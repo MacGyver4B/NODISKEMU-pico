@@ -1,0 +1,29 @@
+Duplicate (D) and the $ command (petsdsim/xpet, device 11, imager/run7.sh).
+
+Card: PETSD2.CFG `11:0 = /`, `9:0 = /a.d64` (3 files, one SEQ "seq1"
+with "hello"), `9:1 = /b.d64` (empty), `10:0 = /c.d80`, plus abc.prg,
+axe.prg and dt.prg (petcat of dt.bas). Results go to "dlog" (DLOG.S00).
+
+Result 2026-12-02, all as expected:
+
+    $: 0,65535 BLOCKS FREE. 97.32%, 7
+    $:A*: 0,65535 BLOCKS FREE. 97.32%, 3
+    $:NOPE: 0,65535 BLOCKS FREE. 97.32%, 0
+    $9.0: 0,661 BLOCKS FREE., 3
+    $9.0:*=S: 0,661 BLOCKS FREE., 1
+    $9.1: 0,664 BLOCKS FREE., 0
+    $10.0: 0,2052 BLOCKS FREE., 0
+    $:*=X: 31,SYNTAX ERROR, 0
+    D9.1=9.0: 0,OK, 0
+    $9.1: 0,661 BLOCKS FREE., 3        (the cached BAM of b is gone)
+    $9.1:*=S: 0,661 BLOCKS FREE., 1
+    D9.0=9.0: 64,FILE TYPE MISMATCH, 0
+    D10.0=9.0: 64,FILE TYPE MISMATCH, 0   (D80 and D64)
+    D11.0=9.0: 64,FILE TYPE MISMATCH, 0   (FAT)
+    D9.1: 31,SYNTAX ERROR, 0
+    D7.0=9.0: 74,DRIVE NOT READY, 0
+    D9.0=11.0: 64,FILE TYPE MISMATCH, 0
+    READ hello 0                         (seq1 read from 9.1)
+    DEV9 D1=0 0 OK                       (CBM form on device 9)
+
+b.d64 was byte-identical to a.d64 afterwards.

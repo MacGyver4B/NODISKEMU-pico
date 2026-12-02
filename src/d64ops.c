@@ -2743,8 +2743,13 @@ void d64_invalidate(void) {
  * This function in called on image unmount and handles
  * refcounting for the BAM buffers.
  */
-void d64_unmount(uint8_t part) {
-  /* invalidate BAM buffers that point to the current partition */
+/**
+ * d64_bam_forget - write back and forget the cached BAM of a partition
+ * @part: partition number
+ *
+ * Used on unmount and when the image changes underneath (Duplicate).
+ */
+void d64_bam_forget(uint8_t part) {
   if (bam_buffer) {
     bam_buffer->cleanup(bam_buffer);
     if (bam_buffer->pvt.bam.part == part)
@@ -2756,6 +2761,11 @@ void d64_unmount(uint8_t part) {
     if (bam_buffer2->pvt.bam.part == part)
       bam_buffer2->pvt.bam.part = 255;
   }
+}
+
+void d64_unmount(uint8_t part) {
+  /* invalidate BAM buffers that point to the current partition */
+  d64_bam_forget(part);
 
   /* decrease BAM buffer refcounter - it can never be zero while a Dxx is mounted*/
   if (--bam_refcount == 0) {

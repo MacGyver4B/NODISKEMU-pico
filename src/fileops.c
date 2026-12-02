@@ -246,6 +246,31 @@ static void createentry(cbmdirent_t *dent, buffer_t *buf, dirformat_t format) {
 /* ------------------------------------------------------------------------- */
 
 /**
+ * append_free_share - add the share free of a large FAT drive
+ * @p     : where the text goes
+ * @part  : partition
+ * @blocks: result of disk_free(part)
+ *
+ * A FAT drive with more than 65535 blocks free keeps the number at 65535
+ * (programs read it) and shows the share free instead: " 45.67%".
+ * Returns the end of the text, p if nothing was added.
+ */
+uint8_t *append_free_share(uint8_t *p, uint8_t part, uint16_t blocks) {
+  if (blocks == 65535 && partition[part].fop == &fatops) {
+    uint16_t pct = fat_free_pct;
+    uint8_t d[5], n = 0;
+    *p++ = ' ';
+    do { d[n++] = '0' + pct % 10; pct /= 10; } while (pct || n < 3);
+    while (n) {
+      if (n == 2) *p++ = '.';
+      *p++ = d[--n];
+    }
+    *p++ = '%';
+  }
+  return p;
+}
+
+/**
  * dir_footer - generate the directory footer
  * @buf: buffer to be used
  *
@@ -263,19 +288,8 @@ static uint8_t dir_footer(buffer_t *buf) {
   buf->data[2] = blocks & 0xff;
   buf->data[3] = blocks >> 8;
 
-  /* FAT with more than 65535 blocks free: the number stays 65535 for
-     programs that read it, the text adds the share free: "45.67%" */
-  if (blocks == 65535 && partition[buf->pvt.dir.dh.part].fop == &fatops) {
-    uint8_t *p = buf->data + 17;          /* after "BLOCKS FREE. " */
-    uint16_t pct = fat_free_pct;
-    uint8_t d[5], n = 0;
-    do { d[n++] = '0' + pct % 10; pct /= 10; } while (pct || n < 3);
-    while (n) {
-      if (n == 2) *p++ = '.';
-      *p++ = d[--n];
-    }
-    *p = '%';
-  }
+  /* FAT: more than 65535 blocks free adds the share free, see below */
+  append_free_share(buf->data + 16, buf->pvt.dir.dh.part, blocks);
 
   buf->position = 0;
   buf->lastused = 31;

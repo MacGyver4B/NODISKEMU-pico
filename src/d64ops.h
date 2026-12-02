@@ -67,5 +67,6 @@ uint8_t d64_bam_commit(void);
 
 void d64_raw_directory(path_t *path, buffer_t *buf);
 void d64_invalidate(void);
+void d64_bam_forget(uint8_t part);
 
 #endif
