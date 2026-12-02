@@ -772,7 +772,10 @@ uint8_t fat_file_seek(buffer_t *buf, uint32_t position, uint8_t index) {
     return 0;
   }
 
-  if (buf->pvt.fat.fh.fsize >= pos) {
+  /* a REL record exists only if all of it is in the file: a record that
+     starts exactly at the end is missing (50) as on the drives, not an
+     empty one (a copy got one record more and grew by a block) */
+  if (buf->pvt.fat.fh.fsize >= pos + (buf->recordlen ? buf->recordlen : 0)) {
     FRESULT res = f_lseek(&buf->pvt.fat.fh, pos);
     if (res != FR_OK) {
       parse_error(res,0);
