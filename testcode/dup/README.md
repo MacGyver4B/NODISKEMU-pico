@@ -43,8 +43,28 @@ Same card setup with fresh a.d64/b.d64/c.d80 and ct.prg, results in
     $11.0: 0,65535 BLOCKS FREE. 97.31%, 8
     C9.0=9.0: 64,FILE TYPE MISMATCH, 0
     C9.1=7.0: 74,DRIVE NOT READY, 0
-    C9.1=9.0:SEQ1: 31,SYNTAX ERROR, 0
+    C9.1=9.0:SEQ1: 31,SYNTAX ERROR, 0    (before filters, now copies SEQ1)
     READ 9.1:SEQ1 hello 0
     READ 10.0:SEQ1 hello 0
     READ 11.0:SEQ1 hello 0
     DEV9 C1=0 63 FILE EXISTS             (CBM form on device 9)
+
+## Copy with pattern and type filter (cf.bas)
+
+Fresh card as above with cf.prg, results in "flog" (FLOG.S00).
+Result 2026-12-02, all as expected:
+
+    C9.1=9.0:SEQ1: 0,OK, 0
+    $9.1: 0,663 BLOCKS FREE., 1
+    C9.1=9.0:PROG*: 0,OK, 0
+    $9.1: 0,661 BLOCKS FREE., 3
+    C10.0=9.0:*=S: 0,OK, 0
+    $10.0: 0,2051 BLOCKS FREE., 1
+    C10.0=9.0:NOPE*: 62,FILE NOT FOUND, 0
+    C10.0=9.0:*=X: 31,SYNTAX ERROR, 0
+    C9.1=9.0: 63,FILE EXISTS, 0
+    C11.0=9.0:*=P: 0,OK, 0
+    $11.0:PROG*: 0,65535 BLOCKS FREE. 97.32%, 2
+    READ 9.1:SEQ1 hello 0
+    READ 10.0:SEQ1 hello 0
+    DEV9 C1=0:PROG1 63 FILE EXISTS
