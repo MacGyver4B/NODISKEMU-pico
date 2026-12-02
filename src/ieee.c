@@ -886,6 +886,14 @@ void handle_ieee488(void) {
       }
     }
 
+    // DAV low without ATN: a talker's data byte, not a command (the timer
+    // ISR can delay us until another device starts talking after the ATN
+    // cycle). Leave it alone and release the bus.
+    if (ieee488_ATN()) {
+      if (!ieee488_ListenActive && (ieee488_TalkingDevice == 0))
+        ieee488_BusIdleUnlessAtn();
+      return;
+    }
 
     ieee488_SetNRFD(0);                   // Say not ready for data
     cmd = ieee488_Data();
