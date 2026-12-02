@@ -22,3 +22,6 @@ CONFIG_HAVE_EEPROMFS=n
 CONFIG_DEFAULT_ADDR=11
 CONFIG_SD_BLOCKTRANSFER=y
 CONFIG_IEC_RELAY=y
+
+# Disk imager: data phase with a CBM floppy, directed by the PET (X-IMG:)
+CONFIG_XIMG=y

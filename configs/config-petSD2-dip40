@@ -30,3 +30,6 @@ CONFIG_HW_ADDR_OR_BUTTONS=y
 # Zeichensatz des LCD-Moduls: ROM-Code A00 (Vorgabe, japanisch) oder A02
 # (europaeisch); fuer psd2sim passend -r A02 angeben
 #CONFIG_LCD_ROM_A02=y
+
+# Disk imager: data phase with a CBM floppy, directed by the PET (X-IMG:)
+CONFIG_XIMG=y

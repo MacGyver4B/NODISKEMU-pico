@@ -43,6 +43,7 @@ file(STRINGS ${PSD2_CONFIG} PSD2_HWNAME REGEX "^CONFIG_HARDWARE_NAME=")
 string(REPLACE "CONFIG_HARDWARE_NAME=" "" PSD2_HWNAME "${PSD2_HWNAME}")
 file(STRINGS ${PSD2_CONFIG} PSD2_LCD REGEX "^CONFIG_ONBOARD_DISPLAY=y")
 file(STRINGS ${PSD2_CONFIG} PSD2_DSRTC REGEX "^CONFIG_RTC_DSRTC=y")
+file(STRINGS ${PSD2_CONFIG} PSD2_XIMG REGEX "^CONFIG_XIMG=y")
 add_executable(petsd2
   ${NDE}/buffers.c ${NDE}/fatops.c ${NDE}/fileops.c ${NDE}/main.c
   ${NDE}/errormsg.c ${NDE}/doscmd.c ${NDE}/ff.c ${NDE}/d64ops.c
@@ -67,6 +68,10 @@ if(PSD2_LCD)
 endif()
 if(PSD2_DSRTC)
   target_sources(petsd2 PRIVATE ${NDE}/rtc.c ${NDE}/ds1307-3231.c)
+endif()
+# X-IMG: Disk-Imager, Datenphase mit einer CBM-Floppy am IEEE-Bus
+if(PSD2_XIMG)
+  target_sources(petsd2 PRIVATE ${NDE}/ximg.c ${NDE}/ximgdev.c)
 endif()
 pico_generate_pio_header(petsd2 ${NDE}/rp2350/atn.pio)
 pico_generate_pio_header(petsd2 ${NDE}/rp2350/ar6put.pio)
