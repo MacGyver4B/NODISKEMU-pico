@@ -48,7 +48,7 @@ add_executable(petsd2
   ${NDE}/errormsg.c ${NDE}/doscmd.c ${NDE}/ff.c ${NDE}/d64ops.c
   ${NDE}/eeprom-conf.c ${NDE}/parser.c ${NDE}/utils.c ${NDE}/led.c
   ${NDE}/diskio.c ${NDE}/timer.c ${NDE}/fastloader.c ${NDE}/sdcard.c
-  ${NDE}/ieee.c
+  ${NDE}/ieee.c ${NDE}/iecrelay.c
   ${NDE}/rp2350/arch-timer.c ${NDE}/rp2350/spi.c ${NDE}/rp2350/system.c
   ${NDE}/rp2350/uart.c ${NDE}/rp2350/uart_hw.c ${NDE}/rp2350/crc.c
   ${NDE}/rp2350/ieee-ll.c ${NDE}/rp2350/iec-host.c

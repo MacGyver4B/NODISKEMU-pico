@@ -69,6 +69,9 @@
 #include "timer.h"
 #include "menu.h"
 #include "eeprom-conf.h"
+#ifdef CONFIG_IEC_RELAY
+#include "iecrelay.h"
+#endif
 #include "multidrive.h"
 
 // -------------------------------------------------------------------------
@@ -737,6 +740,72 @@ void ieee488_TalkLoop(uint8_t sa) {
 }
 
 
+#ifdef CONFIG_IEC_RELAY
+/* ---------------- Relais zu IEC-Laufwerken (iecrelay.c) ---------------- */
+
+enum { RL_IDLE, RL_LISTEN, RL_TALK };
+static uint8_t relay_role;
+static bool    relay_talk_pending;
+
+static void relay_ListenLoop(void) {
+  char c;
+  uint8_t r;
+  for (;;) {
+    r = ieee488_RxByte(&c);
+    if (r == RX_ATN || r == RX_IFC)
+      return;
+    relay_rx((uint8_t)c);
+  }
+}
+
+/* wie ieee488_TalkLoop, Bytes aus dem Relais */
+static void relay_TalkLoop(uint8_t sa) {
+  uint8_t c;
+  bool eoi;
+
+  ieee488_CtrlPortsTalk();
+  for (;;) {
+    ieee488_SetDAV(1);
+    ieee488_SetEOI(1);
+    while (ieee488_NDAC()) {              // auf NDAC low warten
+      if (ieee488_ATN_received) { ieee488_BusIdleUnlessAtn(); return; }
+      if (ieee488_CheckIFC()) return;
+    }
+    while (!ieee488_NRFD()) {             // auf NRFD high warten
+      if (ieee488_ATN_received) return;
+      if (ieee488_CheckIFC()) return;
+    }
+    if (!relay_peek(sa, &c, &eoi)) {      // nichts (mehr) zu liefern: schweigen
+      while (!ieee488_ATN_received)
+        if (ieee488_CheckIFC()) return;
+      return;
+    }
+    if (ieee488_NDAC() || ieee488_ATN_received) { ieee488_BusIdleUnlessAtn(); return; }
+    ieee488_SetEOI(eoi ? 0 : 1);
+    if (ieee488_TE75160 != TE_TALK)
+      ieee488_DataTalk();
+    ieee488_SetData(c);
+    ieee488_SetDAV(0);
+    while (ieee488_NRFD()) {
+      if ((ieee488_NDAC() && ieee488_NRFD()) || ieee488_ATN_received) {
+        ieee488_SetDAV(1); ieee488_SetEOI(1); ieee488_BusIdleUnlessAtn(); return;
+      }
+      if (ieee488_CheckIFC()) return;
+    }
+    while (!ieee488_NDAC()) {             // Byte angenommen
+      if (ieee488_ATN_received) { ieee488_SetDAV(1); ieee488_SetEOI(1); return; }
+      if (ieee488_CheckIFC()) return;
+    }
+    relay_advance(sa);
+    if (eoi) {
+      ieee488_SetDAV(1);
+      ieee488_SetEOI(1);
+      relay_role = RL_IDLE;
+      return;
+    }
+  }
+}
+#endif
 
 void ieee488_Unlisten(void) {
   uart_puts_P(PSTR("ULN\r\n"));
@@ -1054,6 +1123,18 @@ void handle_ieee488(void) {
     // Fetch all commands sent in the same ATN-low-cycle
 
     ieee488_SetNDAC(0);
+#ifdef CONFIG_IEC_RELAY
+    if (relay_talk_pending) {
+      // Sekundaerbefehl nach TALK ans Relais: NRFD noch halten, das PET-
+      // Kernal legt das Byte schon vor dem Warten auf NRFD an
+      relay_talk_pending = false;
+      if (ieee488_TE75160 != TE_LISTEN) ieee488_DataListen();
+      delay_us(300);
+      uint8_t nx = ieee488_Data();
+      if (!ieee488_ATN() && (nx & 0xf0) == IEEE_SECONDARY)
+        relay_prefetch(nx & 0x0f);
+    }
+#endif
     // Another device was talking and DAV is already low while we still
     // hold NRFD: not the controller (it waits for NRFD high), but that
     // talker, which saw NRFD high just before the ATN edge (2031 during
@@ -1125,6 +1206,58 @@ void handle_ieee488(void) {
 
     uart_puthex(cmd); uart_putc(' ');
 
+#ifdef CONFIG_IEC_RELAY
+    /* the IEC relay answers at its address only while no drive of
+       PETSD2.CFG uses it; a configured device there takes precedence */
+    bool relay_dev = (cmd3 == IEEE_LISTEN || cmd3 == IEEE_TALK) &&
+                     Device == relay_ieee_unit && md_find(Device) == MD_NO_DEVICE;
+    if (cmd == IEEE_UNLISTEN && relay_role == RL_LISTEN) {
+      relay_role = RL_IDLE;
+      relay_unlisten();
+    } else if (cmd == IEEE_UNTALK && relay_role == RL_TALK) {
+      relay_role = RL_IDLE;
+    } else if (cmd3 == IEEE_TALK && relay_role == RL_TALK && !relay_dev) {
+      relay_role = RL_IDLE;               // anderes Geraet spricht
+    }
+    if (relay_dev && !relay_present()) {
+      // kein Laufwerk am IEC-Bus: nicht mitspielen, der PET meldet
+      // ?DEVICE NOT PRESENT, weil niemand die Daten annimmt
+      relay_role = RL_IDLE;
+      relay_talk_pending = false;
+      ieee488_ListenActive = false;
+      ieee488_TalkingDevice = 0;
+      sniff_dev = Device;                 // maybe an IEEE drive: read along
+      sniff_talk = cmd3 == IEEE_TALK;
+      continue;
+    }
+    if (cmd3 == IEEE_LISTEN && relay_dev) {
+      relay_role = RL_LISTEN;
+      ieee488_ListenActive = false;
+      ieee488_TalkingDevice = 0;
+      continue;
+    } else if (cmd3 == IEEE_TALK && relay_dev) {
+      relay_role = RL_TALK;
+      relay_talk_pending = true;
+      ieee488_ListenActive = false;
+      ieee488_TalkingDevice = 0;
+      continue;
+    } else if (relay_role != RL_IDLE && (cmd4 == IEEE_SECONDARY || cmd4 == IEEE_OPEN || cmd4 == IEEE_CLOSE)) {
+      if (cmd4 == IEEE_CLOSE) {
+        relay_close(sa);
+        continue;
+      }
+      if (!ieee488_WaitAtnHigh())         // end of the ATN cycle (IFC, timeout)
+        return;
+      if (relay_role == RL_LISTEN) {
+        if (cmd4 == IEEE_OPEN) relay_open_begin(sa);
+        else                   relay_data_begin(sa);
+        relay_ListenLoop();
+      } else if (cmd4 == IEEE_SECONDARY) {
+        relay_TalkLoop(sa);
+      }
+      continue;
+    }
+#endif
     if (cmd == IEEE_UNLISTEN || cmd == IEEE_UNTALK)
       prim_us = false;
     else if (cmd3 == IEEE_LISTEN || cmd3 == IEEE_TALK)
@@ -1259,6 +1392,9 @@ void handle_card_changes(void) {
 
 void ieee_mainloop(void) {
   ieee488_InitIFC();
+#ifdef CONFIG_IEC_RELAY
+  relay_init();
+#endif
   set_error(ERROR_DOSVERSION);
   for (;;) {
     for (uint8_t i = BUS_RATIO; i != 0; i--) handle_ieee488();
