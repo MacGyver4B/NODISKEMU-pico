@@ -1207,16 +1207,19 @@ void handle_ieee488(void) {
     uart_puthex(cmd); uart_putc(' ');
 
 #ifdef CONFIG_IEC_RELAY
+    /* the IEC relay answers at its address only while no drive of
+       PETSD2.CFG uses it; a configured device there takes precedence */
+    bool relay_dev = (cmd3 == IEEE_LISTEN || cmd3 == IEEE_TALK) &&
+                     Device == relay_ieee_unit && md_find(Device) == MD_NO_DEVICE;
     if (cmd == IEEE_UNLISTEN && relay_role == RL_LISTEN) {
       relay_role = RL_IDLE;
       relay_unlisten();
     } else if (cmd == IEEE_UNTALK && relay_role == RL_TALK) {
       relay_role = RL_IDLE;
-    } else if (cmd3 == IEEE_TALK && relay_role == RL_TALK && Device != relay_ieee_unit) {
+    } else if (cmd3 == IEEE_TALK && relay_role == RL_TALK && !relay_dev) {
       relay_role = RL_IDLE;               // anderes Geraet spricht
     }
-    if ((cmd3 == IEEE_LISTEN || cmd3 == IEEE_TALK) && Device == relay_ieee_unit &&
-        !relay_present()) {
+    if (relay_dev && !relay_present()) {
       // kein Laufwerk am IEC-Bus: nicht mitspielen, der PET meldet
       // ?DEVICE NOT PRESENT, weil niemand die Daten annimmt
       relay_role = RL_IDLE;
@@ -1227,12 +1230,12 @@ void handle_ieee488(void) {
       sniff_talk = cmd3 == IEEE_TALK;
       continue;
     }
-    if (cmd3 == IEEE_LISTEN && Device == relay_ieee_unit) {
+    if (cmd3 == IEEE_LISTEN && relay_dev) {
       relay_role = RL_LISTEN;
       ieee488_ListenActive = false;
       ieee488_TalkingDevice = 0;
       continue;
-    } else if (cmd3 == IEEE_TALK && Device == relay_ieee_unit) {
+    } else if (cmd3 == IEEE_TALK && relay_dev) {
       relay_role = RL_TALK;
       relay_talk_pending = true;
       ieee488_ListenActive = false;

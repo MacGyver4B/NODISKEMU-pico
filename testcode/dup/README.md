@@ -79,3 +79,7 @@ takes precedence over device 9 lines of PETSD2.CFG. Result 2026-12-02:
 all lines as on the petSD+ (above), except the count of "$" on the card
 root (8 instead of 7: the petSD2 keeps PETSD2.EEP there) and 99.66% free.
 The duplicated image was byte-identical.
+
+Since 2026-12-02 (later) a device of PETSD2.CFG at the relay address
+takes precedence over the IEC relay: dt.bas with device 9 runs on the
+petSD2 unchanged, all lines as on the petSD+.
