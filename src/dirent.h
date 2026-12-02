@@ -187,6 +187,7 @@ typedef struct {
     struct {
       uint32_t cluster;
       uint8_t  realname[8+3+1+1];
+      uint8_t  recordlen;       /* REL: from a [rsNN] tag in the name */
     } fat;
     struct {
       struct d64dh dh;

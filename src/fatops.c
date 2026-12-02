@@ -283,61 +283,197 @@ static bool is_valid_fat_char(const uint8_t c) {
   return (strchr("\"*,/\\:=?@<>|", c) == NULL ? true : false);
 }
 
+/* PETSCII characters that stand for themselves in a FAT name; every other
+   one is written as {$xx} (see fat_encode_name) */
+static bool fat_name_char_ok(uint8_t c) {
+  if (c >= 'A' && c <= 'Z')             /* PETSCII lower case: a-z */
+    return true;
+  if (c >= 0xc1 && c <= 0xda)           /* PETSCII upper case: A-Z */
+    return true;
+  if (c == ']')
+    return true;
+  return c >= 32 && c <= 63 && is_valid_fat_char(c);
+}
+
+static uint8_t hexdigit(uint8_t v) {
+  return v < 10 ? '0' + v : 'A' + v - 10;
+}
+
 /**
- * is_valid_fat_name - checks if a file name is valid on FAT
- * @name: name to check
+ * fat_encode_name - PETSCII name as a FAT name without x00 header
+ * @dst: buffer for the FAT name (at least 5 * CBM_NAME_LENGTH + 1 bytes)
+ * @src: PETSCII name
  *
- * This function checks if @name is a valid name for a FAT
- * file. Returns true if it is, false if not.
+ * Every character without an exact FAT counterpart (PETSCII graphics,
+ * $A0, pound, arrows, characters FAT forbids, a blank or dot at the start
+ * or end, and "[" so that a [rsNN] tag stays unique) is written as {$xx}
+ * with its PETSCII code, never replaced by a similar looking character.
+ * fat_decode_name gives the name back exactly. Same rules as CIT.
  */
-static bool is_valid_fat_name(const uint8_t *name) {
-  const uint8_t *ptr = name;
+static uint8_t fat_encode_name_x(uint8_t *dst, const uint8_t *src, uint8_t shifted) {
+  uint8_t n = ustrlen(src), o = 0;
 
-  /* check the first character (and reject empty names) */
-  if (*name == 0 || *name == ' ' || *name == '.')
-    return false;
-
-  /* check all characters for validity */
-  while (*ptr) {
-    if (!is_valid_fat_char(*ptr++))
-      return false;
+  for (uint8_t i = 0; i < n; i++) {
+    uint8_t c = src[i];
+    if (fat_name_char_ok(c) && !(shifted && c >= 0xc1) &&
+        !((i == 0 || i == n - 1) && (c == ' ' || c == '.'))) {
+      if (c >= 'A' && c <= 'Z')
+        c += 32;
+      else if (c >= 0xc1 && c <= 0xda)
+        c -= 128;
+      dst[o++] = c;
+    } else {
+      dst[o++] = '{';
+      dst[o++] = '$';
+      dst[o++] = hexdigit(c >> 4);
+      dst[o++] = hexdigit(c & 15);
+      dst[o++] = '}';
+    }
   }
+  dst[o] = 0;
+  return o;
+}
 
-  /* check the last character (FAT doesn't allow trailing spaces/dots) */
-  ptr--;
+/* would FatFs store this name as 8.3 only (no LFN)? Then the case of the
+   letters is lost: they all come back as upper case (make_dirfile in ff.c) */
+static bool fat_fits_83(const uint8_t *name) {
+  uint8_t n = 0, e = 0, dots = 0;
 
-  if (*ptr == ' ' || *ptr == '.')
-    return false;
+  for (; *name; name++) {
+    uint8_t c = *name;
+    if (c == ' ' || c == '+' || c == ',' || c == ';' || c == '=' ||
+        c == '[' || c == ']')
+      return false;
+    if (c == '.') {
+      if (dots++ || n == 0)
+        return false;
+      continue;
+    }
+    if (dots)
+      e++;
+    else
+      n++;
+  }
+  return n <= 8 && e <= 3;
+}
 
-  return true;
+static uint8_t fat_encode_name(uint8_t *dst, const uint8_t *src) {
+  uint8_t len = fat_encode_name_x(dst, src, 0);
+
+  /* PETSCII upper case (shifted letters) only survives in a long name: in
+     a name kept as 8.3 they are written as {$xx} as well */
+  if (fat_fits_83(dst)) {
+    for (const uint8_t *p = src; *p; p++)
+      if (*p >= 0xc1 && *p <= 0xda)
+        return fat_encode_name_x(dst, src, 1);
+  }
+  return len;
+}
+
+static uint8_t asc2pet_char(uint8_t ch) {
+  if (ch > 64 && ch < 91)
+    return ch + 128;
+  if (ch > 96 && ch < 123)
+    return ch - 32;
+  if (ch > 192 && ch < 219)
+    return ch - 128;
+  if (ch == '~')
+    return 255;
+  return ch;
+}
+
+static int8_t hexval(uint8_t c) {
+  if (c >= '0' && c <= '9') return c - '0';
+  c &= 0xdf;
+  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+  return -1;
+}
+
+/* FAT name back to PETSCII, in place: {$xx} as the code, the rest as
+   asc2pet (long names) or as it is (8.3 names, always upper case) */
+static void fat_decode_name(uint8_t *s, uint8_t convert) {
+  uint8_t *o = s;
+
+  while (*s) {
+    if (s[0] == '{' && s[1] == '$' && hexval(s[2]) >= 0 &&
+        hexval(s[3]) >= 0 && s[4] == '}') {
+      *o++ = (hexval(s[2]) << 4) | hexval(s[3]);
+      s += 5;
+    } else {
+      *o++ = convert ? asc2pet_char(*s) : *s;
+      s++;
+    }
+  }
+  *o = 0;
+}
+
+/* a trailing [rsNN] tag (record length, decimal, 1-254): removed, value
+   returned; 0 if there is none */
+static uint8_t take_rs_tag(uint8_t *name) {
+  uint8_t  l = ustrlen(name);
+  uint8_t *open;
+  uint16_t v = 0;
+
+  if (l < 5 || name[l - 1] != ']')
+    return 0;
+  open = ustrrchr(name, '[');
+  if (open == NULL || (open[1] | 0x20) != 'r' || (open[2] | 0x20) != 's' ||
+      open + 3 == name + l - 1)
+    return 0;
+  for (uint8_t *p = open + 3; p < name + l - 1; p++) {
+    if (!isdigit(*p))
+      return 0;
+    v = v * 10 + (*p - '0');
+    if (v > 254)
+      return 0;
+  }
+  if (v == 0)
+    return 0;
+  *open = 0;
+  return v;
 }
 
 /**
  * build_name - convert PETSCII file name to valid FAT name
- * @name: pointer to a PETSCII file name to be converted
- * @type: file type
+ * @name     : PETSCII file name, converted in place (buffer of at least
+ *             5 * CBM_NAME_LENGTH + 12 bytes)
+ * @type     : file type
+ * @recordlen: record length of a REL file
+ * @force_x00: write an x00 file whatever the mode (name collision)
  *
- * This function converts a PETSCII file name to a suitable
- * FAT file name in-place. Returns a pointer to the last
- * character of the PC64 file extension if it was
- * created or NULL if not.
+ * x00 (PC64) files in mode 2 (the default), in mode 1 for all but PRG and
+ * when forced. Otherwise the name is encoded with {$xx} and gets its type
+ * as extension: .SEQ/.USR (modes 0, 3, 4), .PRG (mode 4), REL always as
+ * name[rsNN].rel (the record length is in the name, the data follow
+ * without header, as CIT writes it). Disk images and CRTs stay raw.
+ * Returns a pointer to the last character of the x00 extension or NULL.
  */
-static uint8_t* build_name(uint8_t *name, uint8_t type) {
-  /* convert to PETSCII */
-  pet2asc(name);
+static uint8_t* build_name(uint8_t *name, uint8_t type, uint8_t recordlen,
+                           uint8_t force_x00) {
+  uint8_t cbm[CBM_NAME_LENGTH + 1];
+  uint8_t len;
+
+  len = ustrlen(name);
+  if (len > CBM_NAME_LENGTH)
+    len = CBM_NAME_LENGTH;
+  memcpy(cbm, name, len);
+  cbm[len] = 0;
 
   /* known disk-image extensions are always without header or suffix */
-  if (type == TYPE_PRG && should_save_raw(name))
-    return NULL;
+  if (type == TYPE_PRG) {
+    pet2asc(name);
+    if (should_save_raw(name))
+      return NULL;
+  }
 
-  /* PC64 mode or invalid FAT name? */
-  if ((file_extension_mode == 1 && type != TYPE_PRG) ||
-      file_extension_mode == 2 ||
-      !is_valid_fat_name(name)) {
+  if (force_x00 || cbm[0] == 0 ||
+      (file_extension_mode == 1 && type != TYPE_PRG) ||
+      file_extension_mode == 2) {
+      uint8_t *x00ext;
 
-      uint8_t *x00ext = NULL;
-
-      /* Append .[PSUR]00 suffix to the file name */
+      /* the real name is in the header; FAT name: invalid characters as _ */
+      ustrcpy(name, cbm);
+      pet2asc(name);
       while (*name) {
         if (is_valid_fat_char(*name)) {
           name++;
@@ -355,19 +491,49 @@ static uint8_t* build_name(uint8_t *name, uint8_t type) {
       return x00ext;
   }
 
-  /* type-suffix mode? */
-  if ((file_extension_mode == 3 && type != TYPE_PRG) ||
-      (file_extension_mode == 4)) {
-    /* Append type suffix to the file name */
-    while (*name) name++;
-    *name++ = '.';
-    memcpy_P(name, filetypes + TYPE_LENGTH * (type & EXT_TYPE_MASK), TYPE_LENGTH);
-    *(name+3) = 0;
+  len = fat_encode_name(name, cbm);
 
+  if (type == TYPE_REL) {
+    /* name[rsNN].rel */
+    uint8_t *p = name + len;
+    *p++ = '[';
+    *p++ = 'r';
+    *p++ = 's';
+    if (recordlen >= 100)
+      *p++ = '0' + recordlen / 100;
+    if (recordlen >= 10)
+      *p++ = '0' + (recordlen / 10) % 10;
+    *p++ = '0' + recordlen % 10;
+    *p++ = ']';
+    *p++ = '.';
+    *p++ = 'r';
+    *p++ = 'e';
+    *p++ = 'l';
+    *p   = 0;
     return NULL;
   }
 
-  /* extension mode 0 and no special case */
+  if (type != TYPE_PRG || file_extension_mode == 4) {
+    /* type suffix */
+    name[len] = '.';
+    memcpy_P(name + len + 1, filetypes + TYPE_LENGTH * (type & EXT_TYPE_MASK), TYPE_LENGTH);
+    name[len + 4] = 0;
+    return NULL;
+  }
+
+  /* PRG without suffix: a name that looks like NAME.SEQ or NAME.P00
+     would be read as that type, so its dot is written as {$2E} */
+  uint8_t *ext, up[6];
+  uint8_t *dot = ustrrchr(name, '.');
+  if (dot != NULL && ustrlen(dot) == 4) {
+    for (uint8_t i = 0; i < 5; i++)
+      up[i] = toupper(dot[i]);
+  } else
+    up[0] = 0;
+  if (up[0] && check_extension(up, &ext) != EXT_UNKNOWN) {
+    memmove(dot + 5, dot + 1, ustrlen(dot + 1) + 1);
+    memcpy(dot, "{$2E}", 5);
+  }
   return NULL;
 }
 
@@ -734,13 +900,21 @@ FRESULT create_file(path_t *path, cbmdirent_t *dent, uint8_t type, buffer_t *buf
   x00ext = NULL;
 
   ustrcpy(ops_scratch, dent->name);
-  x00ext = build_name(ops_scratch, type);
+  x00ext = build_name(ops_scratch, type, recordlen, 0);
   name = ops_scratch;
 
   part_fatfs(path->part)->curr_dir = path->dir.fat;
 
   res = f_open(part_fatfs(path->part), &buf->pvt.fat.fh,
                name, FA_WRITE | FA_CREATE_NEW | (recordlen ? FA_READ : 0));
+  if (x00ext == NULL && res == FR_EXIST) {
+    /* the FAT name exists already, though the CBM name does not (FAT does
+       not tell A from a): this file as x00 then */
+    ustrcpy(ops_scratch, dent->name);
+    x00ext = build_name(ops_scratch, type, recordlen, 1);
+    res = f_open(part_fatfs(path->part), &buf->pvt.fat.fh,
+                 name, FA_WRITE | FA_CREATE_NEW | (recordlen ? FA_READ : 0));
+  }
   while (x00ext != NULL && res == FR_EXIST) {
     /* File exists, increment extension */
     *x00ext += 1;
@@ -758,22 +932,17 @@ FRESULT create_file(path_t *path, cbmdirent_t *dent, uint8_t type, buffer_t *buf
   if (res != FR_OK)
     return res;
 
-  if (x00ext != NULL || recordlen) {
+  if (x00ext != NULL) {
     UINT byteswritten;
 
-    if(x00ext != NULL) {
-      /* Write a [PSUR]00 header */
-
-      memset(ops_scratch, 0, P00_HEADER_SIZE);
-      ustrcpy_P(ops_scratch, p00marker);
-      memcpy(ops_scratch+P00_CBMNAME_OFFSET, dent->name, CBM_NAME_LENGTH);
-      if(recordlen)
-        ops_scratch[P00_RECORDLEN_OFFSET] = recordlen;
-      buf->pvt.fat.headersize = P00_HEADER_SIZE;
-    } else if(recordlen) {
-      ops_scratch[0] = recordlen;
-      buf->pvt.fat.headersize = 1;
-    }
+    /* Write a [PSUR]00 header; without x00 a REL file keeps its record
+       length in the name ([rsNN]) and has no header */
+    memset(ops_scratch, 0, P00_HEADER_SIZE);
+    ustrcpy_P(ops_scratch, p00marker);
+    memcpy(ops_scratch+P00_CBMNAME_OFFSET, dent->name, CBM_NAME_LENGTH);
+    if(recordlen)
+      ops_scratch[P00_RECORDLEN_OFFSET] = recordlen;
+    buf->pvt.fat.headersize = P00_HEADER_SIZE;
     res = f_write(&buf->pvt.fat.fh, ops_scratch, buf->pvt.fat.headersize, &byteswritten);
     if (res != FR_OK || byteswritten != buf->pvt.fat.headersize) {
       return res;
@@ -859,7 +1028,12 @@ void fat_open_rel(path_t *path, cbmdirent_t *dent, buffer_t *buf, uint8_t length
       if (dent->opstype == OPSTYPE_FAT_X00) {
         res = f_lseek(&buf->pvt.fat.fh, P00_RECORDLEN_OFFSET);
       }
-      if(res == FR_OK)
+      if (res == FR_OK && dent->opstype == OPSTYPE_FAT &&
+          dent->pvt.fat.recordlen) {
+        /* name[rsNN].rel: record length from the name, no header */
+        ops_scratch[0] = dent->pvt.fat.recordlen;
+        bytesread = 1;
+      } else if(res == FR_OK)
         /* read record length */
         res = f_read(&buf->pvt.fat.fh, ops_scratch, 1, &bytesread);
       if(!length)
@@ -942,13 +1116,9 @@ int8_t fat_readdir(dh_t *dh, cbmdirent_t *dent) {
   /* Copy name */
   ustrcpy(dent->pvt.fat.realname, finfo.fname);
 
-  if (!finfo.lfn[0] || ustrlen(finfo.lfn) > CBM_NAME_LENGTH+4) {
-    nameptr = finfo.fname;
-  } else {
-    /* Convert only LFNs to PETSCII, 8.3 are always upper-case */
-    nameptr = finfo.lfn;
-    asc2pet(nameptr);
-  }
+  /* LFNs are converted to PETSCII further down ({$xx} decoded), after the
+     type extension and a [rsNN] tag are taken off; 8.3 names stay as they are */
+  nameptr = finfo.lfn[0] ? finfo.lfn : finfo.fname;
 
   /* File type */
   if (finfo.fattrib & AM_DIR) {
@@ -1001,8 +1171,12 @@ int8_t fat_readdir(dh_t *dh, cbmdirent_t *dent) {
     } else if (ext == EXT_IS_TYPE && (globalflags & EXTENSION_HIDING)) {
       /* Type extension */
       typechar = *ptr;
-      uint8_t i = ustrlen(nameptr)-4;
-      nameptr[i] = 0;
+      uint8_t *dot = ustrrchr(nameptr, '.');
+      if (dot != NULL)
+        *dot = 0;
+      /* REL: record length in a [rsNN] tag (as CIT writes it) */
+      if (typechar == 'R')
+        dent->pvt.fat.recordlen = take_rs_tag(nameptr);
 
     } else { /* ext == EXT_UNKNOWN or EXT_IS_TYPE but hiding disabled */
       /* Unknown extension: PRG */
@@ -1032,6 +1206,7 @@ int8_t fat_readdir(dh_t *dh, cbmdirent_t *dent) {
 
   /* Copy file name into dirent if it fits */
   if (dent->opstype != OPSTYPE_FAT_X00) {
+    fat_decode_name(nameptr, nameptr == finfo.lfn);
     if (ustrlen(nameptr) > CBM_NAME_LENGTH) {
       ustrcpy(dent->name, finfo.fname);
     } else {
@@ -1487,19 +1662,23 @@ void fat_rename(path_t *path, cbmdirent_t *dent, uint8_t *newname) {
   } else {
     switch (check_extension(dent->pvt.fat.realname, &ext)) {
     case EXT_IS_TYPE:
-      /* Keep type extension */
+      /* Keep type extension (and [rsNN] of a REL file) */
       ustrcpy(ops_scratch, newname);
-      build_name(ops_scratch, dent->typeflags & TYPE_MASK);
+      {
+        uint8_t mode = file_extension_mode;
+        file_extension_mode = 4;
+        build_name(ops_scratch, dent->typeflags & TYPE_MASK, dent->pvt.fat.recordlen, 0);
+        file_extension_mode = mode;
+      }
       res = f_rename(part_fatfs(path->part), dent->pvt.fat.realname, ops_scratch);
       if (res != FR_OK)
         parse_error(res, 0);
       break;
 
     default:
-      /* Normal rename */
-      pet2asc(dent->name);
-      pet2asc(newname);
-      res = f_rename(part_fatfs(path->part), dent->name, newname);
+      /* Normal rename, the new name encoded as when writing ({$xx}) */
+      fat_encode_name(ops_scratch, newname);
+      res = f_rename(part_fatfs(path->part), dent->pvt.fat.realname, ops_scratch);
       if (res != FR_OK)
         parse_error(res, 0);
       break;
