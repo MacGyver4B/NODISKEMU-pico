@@ -10,7 +10,7 @@
 100 open15,11,15:open2,11,2,"0:ok,s,w":print#2,"drive ok":close2:input#15,e,e$:close15
 105 t=ti+180
 106 ifti<tthen106
-107 open15,11,15,"cd:print":open3,11,3,"print002.prt,s,r":get#3,a$,b$,c$:close3:close15
+107 open15,11,15,"cd:print":open3,11,3,"print002,s,r":get#3,a$,b$,c$:close3:close15
 110 s$="end"+str$(e)+str$(asc(c$+chr$(0))):gosub60000
 120 goto120
 60000 s$=s$+" ti="+mid$(str$(ti),2):poke32768,32
