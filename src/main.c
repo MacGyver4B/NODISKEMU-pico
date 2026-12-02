@@ -85,7 +85,7 @@ int main(void) {
   enable_interrupts();
 
   /* Prompt software name and version string */
-  uart_puts_P(PSTR("\r\nNODISKEMU " VERSION "\r\n"));
+  uart_puts_P(PSTR("\r\n")); uart_puts_P(versionstr); uart_puts_P(PSTR("\r\n"));
 
   /* Internal-only initialisation, called here because it's faster */
   buffers_init();
