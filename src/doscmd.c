@@ -826,6 +826,27 @@ static void parse_block(void) {
 /* ---------- */
 /*  C - Copy  */
 /* ---------- */
+/* Type filter of a pattern as in LOAD"$:NAME=S": cuts "=x" off name and
+ * sets *type (0 without a filter). Returns 1 (31 set) for an unknown x. */
+static uint8_t type_filter(uint8_t *name, uint8_t *type) {
+  static const PROGMEM uint8_t letters[] = "SPURCBD";
+  static const PROGMEM uint8_t types[] = {
+    TYPE_SEQ, TYPE_PRG, TYPE_USR, TYPE_REL, TYPE_CBM, TYPE_DIR, TYPE_DIR };
+  uint8_t *p = ustrchr(name, '=');
+
+  *type = 0;
+  if (!p)
+    return 0;
+  *p++ = 0;
+  for (uint8_t i = 0; i < sizeof(types); i++)
+    if (pgm_read_byte(letters + i) == *p && !p[1]) {
+      *type = pgm_read_byte(types + i);
+      return 0;
+    }
+  set_error(ERROR_SYNTAX_UNABLE);
+  return 1;
+}
+
 /* Append the source file dent to the destination, opening it as dstname
  * first if *savedtype is still 0 (the first source). dent is used up.
  * Returns nonzero on an error (set in the error channel). */
@@ -945,13 +966,15 @@ static bool drive_only(uint8_t *p, path_t *path) {
 }
 
 /* C1=0, C11.0=8.1: copy all files of a drive (as the CBM dual drives
- * do), keeping their names; subdirectories are left out. A name that
- * is already on the target ends it with 63,FILE EXISTS. */
-static void copy_all(path_t *srcpath, path_t *dstpath) {
+ * do), keeping their names; subdirectories are left out. With a pattern
+ * and type filter (C1=0:LOG*=S) only the matching ones, 62 if none.
+ * A name that is already on the target ends it with 63,FILE EXISTS. */
+static void copy_all(path_t *srcpath, path_t *dstpath, uint8_t *pattern, uint8_t type) {
   dh_t dh;
   cbmdirent_t dent, d2;
   buffer_t *srcbuf, *dstbuf;
   uint8_t savedtype, name[CBM_NAME_LENGTH + 1];
+  bool found = false;
   int8_t res;
 
   if (srcpath->part == dstpath->part) {
@@ -960,9 +983,10 @@ static void copy_all(path_t *srcpath, path_t *dstpath) {
   }
   if (opendir(&dh, srcpath))
     return;
-  while ((res = next_match(&dh, NULL, NULL, NULL, 0, &dent)) == 0) {
+  while ((res = next_match(&dh, pattern, NULL, NULL, type, &dent)) == 0) {
     if ((dent.typeflags & TYPE_MASK) == TYPE_DIR)
       continue;
+    found = true;
     memcpy(name, dent.name, CBM_NAME_LENGTH);
     name[CBM_NAME_LENGTH] = 0;
     res = first_match(dstpath, name, FLAG_HIDDEN, &d2);
@@ -986,6 +1010,8 @@ static void copy_all(path_t *srcpath, path_t *dstpath) {
     if (res || current_error)
       return;
   }
+  if (res == -1 && !found)
+    set_error(ERROR_FILE_NOT_FOUND);
 }
 
 static void parse_copy(void) {
@@ -1010,13 +1036,18 @@ static void parse_copy(void) {
   if (drive_only(command_buffer+1, &dstpath)) {
     if (current_error)
       return;
+    uint8_t *pattern = NULL, type = 0;
     if (!drive_only(srcname, &srcpath)) {
-      set_error(ERROR_SYNTAX_UNABLE);
-      return;
+      /* a pattern with type filter: C1=0:LOG*=S */
+      if (parse_path(srcname, &srcpath, &pattern, 0) ||
+          type_filter(pattern, &type))
+        return;
+      if (!*pattern)
+        pattern = NULL;
     }
     if (current_error)
       return;
-    copy_all(&srcpath, &dstpath);
+    copy_all(&srcpath, &dstpath, pattern, type);
     return;
   }
 
@@ -1215,22 +1246,8 @@ static void parse_dircount(void) {
   if (parse_path(command_buffer + 1, &path, &name, 0))
     return;
 
-  p = ustrchr(name, '=');
-  if (p) {
-    *p++ = 0;
-    switch (*p) {
-    case 'S': type = TYPE_SEQ; break;
-    case 'P': type = TYPE_PRG; break;
-    case 'U': type = TYPE_USR; break;
-    case 'R': type = TYPE_REL; break;
-    case 'C': type = TYPE_CBM; break;
-    case 'B':
-    case 'D': type = TYPE_DIR; break;
-    default:
-      set_error(ERROR_SYNTAX_UNABLE);
-      return;
-    }
-  }
+  if (type_filter(name, &type))
+    return;
 
   if (opendir(&dh, &path))
     return;
