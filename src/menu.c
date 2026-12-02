@@ -182,8 +182,9 @@ static char lcd_petscii_char(uint8_t c, bool lower) {
   case 0x5e: return lcd_glyph_char(LG_UP);
   case 0x5f: return lcd_glyph_char(LG_LEFT);
   case 0xa0: return ' ';                 /* shifted space */
+  case 0xde: if (lower) return '~';      /* PC name: the shortening mark */
   }
-  return lcd_glyph_char(c == 0xde && !lower ? LG_PI : LG_GRAPHIC);
+  return lcd_glyph_char(c == 0xde ? LG_PI : LG_GRAPHIC);
 }
 
 /* Print a PETSCII name as a PET lists it: in capitals; a name with
@@ -197,6 +198,26 @@ static void lcd_puts_petscii(const uint8_t *s, uint8_t len) {
       lower = true;
   for (i = 0; i < len && s[i]; i++)
     lcd_putc(lcd_petscii_char(s[i], lower));
+}
+
+/* Scrolling text that is wider than its field (device view: directory
+ * and messages; browser: long file names). The text stands still at
+ * both ends for a while. Returns true if *off moved. */
+#define LCD_SCROLL_STEP  MS_TO_TICKS(330)
+#define LCD_SCROLL_PAUSE MS_TO_TICKS(2000)
+
+static bool lcd_scroll_step(uint8_t *off, tick_t *next, uint8_t len, uint8_t width) {
+  if (!time_after(getticks(), *next)) return false;
+  uint8_t last = len > width ? len - width : 0;
+  if (*off >= last) {
+    if (!last) return false;             /* fits: nothing to scroll */
+    *off = 0;
+    *next = getticks() + LCD_SCROLL_PAUSE;
+  } else {
+    (*off)++;
+    *next = getticks() + (*off == last ? LCD_SCROLL_PAUSE : LCD_SCROLL_STEP);
+  }
+  return true;
 }
 
 static inline uint8_t min(uint8_t a, uint8_t b) {
@@ -292,8 +313,6 @@ static void lcd_put_dec(uint8_t v, uint8_t digits) {
 #  define LCD_ERR_MAX    40             /* status text kept per device */
 #  define LCD_NAME_MAX   20             /* name of the open file */
 #  define LCD_ERR_NORMAL MS_TO_TICKS(2000) /* normal view between messages */
-#  define LCD_SCROLL_STEP  MS_TO_TICKS(330)
-#  define LCD_SCROLL_PAUSE MS_TO_TICKS(2000)
 
 static struct {
   char     text[LCD_PATH_MAX + 1];
@@ -646,24 +665,16 @@ static bool lcd_path_scroll(void) {
       continue;
     }
     uint8_t len = lcd_scroll_len(i);
-    uint8_t last = len > LCD_PATH_COLS ? len - LCD_PATH_COLS : 0;
-    if (lcd_dpath[i].off >= last) {
-      if (lcd_err_shown(i)) {
-        /* message done: show the normal view for a while */
-        lcd_dpath[i].errshow = false;
-        lcd_dpath[i].off  = 0;
-        lcd_dpath[i].next = getticks() + LCD_ERR_NORMAL;
-        moved = true;
-        continue;
-      }
-      if (!last) continue;                /* fits: nothing to scroll */
-      lcd_dpath[i].off = 0;
-      lcd_dpath[i].next = getticks() + LCD_SCROLL_PAUSE;
-    } else {
-      lcd_dpath[i].off++;
-      lcd_dpath[i].next = getticks() + (lcd_dpath[i].off == last ? LCD_SCROLL_PAUSE : LCD_SCROLL_STEP);
+    if (lcd_err_shown(i) && lcd_dpath[i].off + LCD_PATH_COLS >= len) {
+      /* message done: show the normal view for a while */
+      lcd_dpath[i].errshow = false;
+      lcd_dpath[i].off  = 0;
+      lcd_dpath[i].next = getticks() + LCD_ERR_NORMAL;
+      moved = true;
+      continue;
     }
-    moved = true;
+    if (lcd_scroll_step(&lcd_dpath[i].off, &lcd_dpath[i].next, len, LCD_PATH_COLS))
+      moved = true;
   }
   return moved;
 }
@@ -1408,6 +1419,91 @@ static void rom_menu_main(uint8_t y) {
 
 
 /* Return true when selecting a regular file should close the entire menu. */
+/* Long file names in the browser (after Andy's patch 0009): when a FAT
+ * entry whose listed name may have been shortened stays highlighted for
+ * a second, its full name scrolls through the name field of that line.
+ * Names longer than LCD_LNAME_MAX keep their end (with the extension);
+ * the start is what the shortened name shows anyway. */
+#define LCD_LNAME_MAX  40
+#define LCD_LNAME_WAIT MS_TO_TICKS(1000)
+
+static struct {
+  uint32_t mp;                  /* highlighted position it belongs to */
+  uint16_t idx;                 /* its entry on the current page */
+  uint8_t  row, off, len;       /* len 0: nothing (more) to scroll */
+  bool     waiting;
+  tick_t   next;
+  uint8_t  name[LCD_LNAME_MAX + 1];
+} lcd_roll;
+
+static void lcd_roll_reset(void) {
+  lcd_roll.mp = UINT32_MAX;
+  lcd_roll.len = 0;
+  lcd_roll.waiting = false;
+}
+
+/* full name of the entry listed as cbmname, from the readdir that
+   decoded it into ops_scratch; false if it has no long name */
+static bool __attribute__((noinline)) lcd_roll_fetch(path_t *path, const uint8_t *cbmname) {
+  dh_t dh;
+  cbmdirent_t dent;
+  if (opendir(&dh, path)) return false;
+  do {
+    if (readdir(&dh, &dent)) return false;
+  } while (memcmp(dent.name, cbmname, CBM_NAME_LENGTH));
+  if (dent.opstype != OPSTYPE_FAT || !ops_scratch[0]) return false;
+  uint8_t len = ustrlen(ops_scratch), from = 0;
+  if (len > LCD_LNAME_MAX) from = len - LCD_LNAME_MAX;
+  ustrcpy(lcd_roll.name, ops_scratch + from);
+  lcd_roll.len = len - from;
+  return true;
+}
+
+static void __attribute__((noinline)) lcd_roll_update(path_t *path, uint32_t mp, uint8_t my) {
+  const uint8_t width = LCD_COLS - 4;
+
+  if (mp != lcd_roll.mp) {
+    if (lcd_roll.len) {                  /* put the old line back */
+      lcd_locate(0, lcd_roll.row);
+      lcd_print_dir_entry(lcd_roll.idx);
+    }
+    lcd_roll.mp = mp;
+    lcd_roll.len = 0;
+    lcd_roll.waiting = true;
+    lcd_roll.next = getticks() + LCD_LNAME_WAIT;
+    return;
+  }
+  if (lcd_roll.waiting) {
+    if (!time_after(getticks(), lcd_roll.next)) return;
+    lcd_roll.waiting = false;
+    if (mp < DIRNAV_OFFSET + browser_page.first) return;
+    if (partition[path->part].fop != &fatops) return;   /* image names fit */
+    lcd_roll.idx = mp - DIRNAV_OFFSET - browser_page.first;
+    if (lcd_roll.idx >= browser_page.count) return;
+    entry_t *entry = browser_entry(lcd_roll.idx);
+    if (!entry->filename[CBM_NAME_LENGTH - 1]) return;  /* never shortened */
+    if (!lcd_roll_fetch(path, entry->filename) || lcd_roll.len <= width) {
+      lcd_roll.len = 0;
+      return;
+    }
+    lcd_roll.row = my;
+    lcd_roll.off = 0;
+    lcd_roll.next = getticks() + LCD_SCROLL_STEP;   /* start shown already */
+  } else if (!lcd_roll.len ||
+             !lcd_scroll_step(&lcd_roll.off, &lcd_roll.next, lcd_roll.len, width))
+    return;
+  lcd_locate(4, lcd_roll.row);
+  bool lower = false;
+  for (uint8_t k = 0; k < lcd_roll.len; k++) {
+    uint8_t c = lcd_roll.name[k];
+    if ((c >= 0xc1 && c <= 0xda) || (c >= 0x61 && c <= 0x7a)) lower = true;
+  }
+  for (uint8_t k = 0; k < width; k++) {
+    uint8_t c = lcd_roll.off + k < lcd_roll.len ? lcd_roll.name[lcd_roll.off + k] : ' ';
+    lcd_putc(lcd_petscii_char(c, lower));
+  }
+}
+
 bool menu_browse_files(void) {
   bool exit_menu = false;
   browser_repeat_t repeat = {0};
@@ -1484,7 +1580,9 @@ start:
 
     lcd_cursor(true);
     action = false;
+    lcd_roll_reset();
     for (;;) {
+      lcd_roll_update(&path, mp, my);
       lcd_locate(0, my);
       //printf("mp: %u   my: %u\r\n", mp, my);
       //while (!get_key_state(KEY_ANY));
