@@ -120,6 +120,85 @@ static const PROGMEM uint8_t petsd_logo[8][8] = {
 #endif
 
 
+/* ---- user-defined characters, loaded on demand ----
+ * CGRAM 0 = tilde, 1 = block (A02, LCD driver); 2-7 are a small cache
+ * shared by the device view (format digits) and the file browser
+ * (PETSCII symbols). Both never show at once and need at most 5 at a
+ * time, so the round-robin cache never replaces one still on screen.
+ *
+ * Format: small digit (3x5, rows 1-5 of the cell) = last digit of the
+ * drive model: 0 = D80 (8050), 1 = D81 (1581), 2 = D82 (8250), 4 = D64
+ * (4040/1541), 7 = D71 (1571); 6 = D9060 and 9 = D9090 if they ever
+ * come. Not Commodore formats: small P = DNP, small F = FAT directory.
+ * Digits drawn by Stefan; PETSCII symbols from Andy. */
+#define LCD_GLYPH_FIRST  2
+enum { LG_0, LG_1, LG_2, LG_4, LG_7, LG_P, LG_F,
+       LG_BACKSLASH, LG_UP, LG_LEFT, LG_PI, LG_GRAPHIC, LG_COUNT };
+static const PROGMEM uint8_t lcd_glyph_rows[LG_COUNT][7] = {
+  { 0, 0x04, 0x0a, 0x0a, 0x0a, 0x04, 0 },   /* 0 = D80 */
+  { 0, 0x04, 0x04, 0x04, 0x04, 0x04, 0 },   /* 1 = D81 */
+  { 0, 0x0c, 0x02, 0x06, 0x08, 0x0e, 0 },   /* 2 = D82 */
+  { 0, 0x0a, 0x0a, 0x0e, 0x02, 0x02, 0 },   /* 4 = D64 */
+  { 0, 0x0e, 0x02, 0x04, 0x04, 0x04, 0 },   /* 7 = D71 */
+  { 0, 0x0c, 0x0a, 0x0c, 0x08, 0x08, 0 },   /* P = DNP (CMD partition) */
+  { 0, 0x0e, 0x08, 0x0e, 0x08, 0x08, 0 },   /* F = FAT, no image */
+  { 0x00, 0x10, 0x08, 0x04, 0x02, 0x01, 0x00 },   /* backslash */
+  { 0x04, 0x0e, 0x15, 0x04, 0x04, 0x04, 0x04 },   /* up arrow */
+  { 0x00, 0x04, 0x08, 0x1f, 0x08, 0x04, 0x00 },   /* left arrow */
+  { 0x00, 0x1f, 0x0a, 0x0a, 0x0a, 0x0a, 0x0a },   /* pi */
+  { 0x15, 0x0a, 0x15, 0x0a, 0x15, 0x0a, 0x15 },   /* any other graphic */
+};
+#define LCD_GLYPH_SLOTS (8 - LCD_GLYPH_FIRST)
+static uint8_t lcd_glyph_id[LCD_GLYPH_SLOTS];   /* glyph+1 per slot, 0 = free */
+static uint8_t lcd_glyph_next;
+
+/* CGRAM character showing glyph g (loaded if needed) */
+static char lcd_glyph_char(uint8_t g) {
+  uint8_t rows[8], i;
+  for (i = 0; i < LCD_GLYPH_SLOTS; i++)
+    if (lcd_glyph_id[i] == g + 1)
+      return (char)(LCD_GLYPH_FIRST + i);
+  i = lcd_glyph_next;
+  lcd_glyph_next = (i + 1) % LCD_GLYPH_SLOTS;
+  for (uint8_t r = 0; r < 7; r++)
+    rows[r] = pgm_read_byte(&lcd_glyph_rows[g][r]);
+  rows[7] = 0;
+  lcd_define_char(LCD_GLYPH_FIRST + i, rows);
+  lcd_glyph_id[i] = g + 1;
+  return (char)(LCD_GLYPH_FIRST + i);
+}
+
+/* One PETSCII character as the display can show it (after Andy).
+ * lower: the PET's lower case mode instead of upper case/graphics. */
+static char lcd_petscii_char(uint8_t c, bool lower) {
+  if (c == 0xff) c = 0xde;               /* pi has two codes */
+  if (c >= 0x60 && c < 0x80) c += 0x60;  /* 0x60-0x7f repeat 0xc0-0xdf */
+  if (c >= 'A' && c <= 'Z') return lower ? c + 0x20 : c;
+  if (c >= 0xc1 && c <= 0xda)            /* shifted letters */
+    return lower ? c - 0x80 : lcd_glyph_char(LG_GRAPHIC);
+  if ((c >= ' ' && c <= '[') || c == ']') return c;
+  switch (c) {
+  case 0x5c: return lcd_glyph_char(LG_BACKSLASH);
+  case 0x5e: return lcd_glyph_char(LG_UP);
+  case 0x5f: return lcd_glyph_char(LG_LEFT);
+  case 0xa0: return ' ';                 /* shifted space */
+  }
+  return lcd_glyph_char(c == 0xde && !lower ? LG_PI : LG_GRAPHIC);
+}
+
+/* Print a PETSCII name as a PET lists it: in capitals; a name with
+ * shifted letters was written for lower case mode (mixed-case names
+ * from a PC) and shows in mixed case. At most len characters. */
+static void lcd_puts_petscii(const uint8_t *s, uint8_t len) {
+  bool lower = false;
+  uint8_t i;
+  for (i = 0; i < len && s[i]; i++)
+    if ((s[i] >= 0xc1 && s[i] <= 0xda) || (s[i] >= 0x61 && s[i] <= 0x7a))
+      lower = true;
+  for (i = 0; i < len && s[i]; i++)
+    lcd_putc(lcd_petscii_char(s[i], lower));
+}
+
 static inline uint8_t min(uint8_t a, uint8_t b) {
   if (a < b) return a;
   return b;
@@ -173,7 +252,6 @@ static uint8_t lcd_put_addr(uint8_t addr) {
  */
 #  define LCD_DEVVIEW
 #  define LCD_DEV_INTERVAL MS_TO_TICKS(100)
-#  define LCD_GLYPH_FIRST  2           /* CGRAM 0 = tilde, 1 = block (A02) */
 
 static uint8_t lcd_dev_track[MD_MAX_DEVICES];  /* 0: no track seen */
 static uint8_t lcd_dev_sector[MD_MAX_DEVICES];
@@ -185,42 +263,6 @@ static uint8_t lcd_dev_sec_valid;              /* bit per device */
 static uint8_t lcd_dev_drive[MD_MAX_DEVICES];
 static volatile bool lcd_dev_dirty;
 static tick_t lcd_dev_drawn;
-
-/* format: small digit (3x5, rows 1-5 of the cell) = last digit of the drive
- * model: 0 = D80 (8050), 1 = D81 (1581), 2 = D82 (8250), 4 = D64 (4040/
- * 1541), 7 = D71 (1571); 6 = D9060 and 9 = D9090 if they ever come.
- * Not Commodore formats: small P = DNP, small F = FAT directory. */
-/* 5 rows each (cell rows 1-5), drawn by Stefan. Only the characters
- * needed are defined: CGRAM has just 6 free places, loaded on demand. */
-enum { LG_0, LG_1, LG_2, LG_4, LG_7, LG_P, LG_F, LG_COUNT };
-static const PROGMEM uint8_t lcd_small_digit[LG_COUNT][5] = {
-  { 0x04, 0x0a, 0x0a, 0x0a, 0x04 },   /* 0 = D80 */
-  { 0x04, 0x04, 0x04, 0x04, 0x04 },   /* 1 = D81 */
-  { 0x0c, 0x02, 0x06, 0x08, 0x0e },   /* 2 = D82 */
-  { 0x0a, 0x0a, 0x0e, 0x02, 0x02 },   /* 4 = D64 */
-  { 0x0e, 0x02, 0x04, 0x04, 0x04 },   /* 7 = D71 */
-  { 0x0c, 0x0a, 0x0c, 0x08, 0x08 },   /* P = DNP (CMD partition) */
-  { 0x0e, 0x08, 0x0e, 0x08, 0x08 },   /* F = FAT, no image */
-};
-#define LCD_GLYPH_SLOTS (8 - LCD_GLYPH_FIRST)
-static uint8_t lcd_glyph_digit[LCD_GLYPH_SLOTS];   /* glyph+1 per slot, 0 = free */
-static uint8_t lcd_glyph_next;
-
-/* CGRAM character showing the small digit d (loaded on demand) */
-static char lcd_small_digit_char(uint8_t d) {
-  uint8_t rows[8], i;
-  for (i = 0; i < LCD_GLYPH_SLOTS; i++)
-    if (lcd_glyph_digit[i] == d + 1)
-      return (char)(LCD_GLYPH_FIRST + i);
-  i = lcd_glyph_next;
-  lcd_glyph_next = (i + 1) % LCD_GLYPH_SLOTS;
-  rows[0] = rows[6] = rows[7] = 0;
-  for (uint8_t r = 0; r < 5; r++)
-    rows[1 + r] = pgm_read_byte(&lcd_small_digit[d][r]);
-  lcd_define_char(LCD_GLYPH_FIRST + i, rows);
-  lcd_glyph_digit[i] = d + 1;
-  return (char)(LCD_GLYPH_FIRST + i);
-}
 
 /* Called for every sector of a mounted image (d64ops): cheap, no LCD */
 void lcd_note_track(uint8_t part, uint8_t track, uint8_t sector) {
@@ -382,7 +424,7 @@ static uint8_t lcd_build_path(uint8_t part, uint32_t clu, char *out) {
 static char lcd_format_char(uint8_t part) {
   uint8_t d;
   if (part >= max_part) return ' ';
-  if (partition[part].fop == &fatops) return lcd_small_digit_char(LG_F);
+  if (partition[part].fop == &fatops) return lcd_glyph_char(LG_F);
   if (partition[part].fop != &d64ops) return ' ';
   switch (partition[part].imagetype & D64_TYPE_MASK) {
   case D64_TYPE_DNP: d = LG_P; break;
@@ -394,7 +436,7 @@ static char lcd_format_char(uint8_t part) {
   case D64_TYPE_D82: d = LG_2; break;
   default: return ' ';
   }
-  return lcd_small_digit_char(d);
+  return lcd_glyph_char(d);
 }
 
 /* partition of the last used drive of device i; no fallback to drive 0:
@@ -561,12 +603,12 @@ out:
 static char lcd_ftype_char(uint8_t f) {
   const char *t = lcd_fdev[f].type;
   if (!t[0] || t[1] == '?') return ' ';
-  if (!memcmp(t, "8250", 4) || !memcmp(t, "1001", 4)) return lcd_small_digit_char(LG_2);
-  if (!memcmp(t, "8050", 4)) return lcd_small_digit_char(LG_0);
-  if (!memcmp(t, "1571", 4)) return lcd_small_digit_char(LG_7);
-  if (!memcmp(t, "1581", 4)) return lcd_small_digit_char(LG_1);
+  if (!memcmp(t, "8250", 4) || !memcmp(t, "1001", 4)) return lcd_glyph_char(LG_2);
+  if (!memcmp(t, "8050", 4)) return lcd_glyph_char(LG_0);
+  if (!memcmp(t, "1571", 4)) return lcd_glyph_char(LG_7);
+  if (!memcmp(t, "1581", 4)) return lcd_glyph_char(LG_1);
   if (!memcmp(t, "4040", 4) || !memcmp(t, "2031", 4) || !memcmp(t, "4031", 4) ||
-      !memcmp(t, "1541", 4)) return lcd_small_digit_char(LG_4);
+      !memcmp(t, "1541", 4)) return lcd_glyph_char(LG_4);
   return ' ';
 }
 
@@ -772,9 +814,7 @@ void lcd_draw_screen(uint16_t screen) {
   case SCRN_SPLASH:
 #if (CONFIG_HARDWARE_VARIANT == HW_PETSDPLUS || defined(PSD2_BOARD_DIP40)) && LCD_COLS >= 8 && LCD_LINES >= 4
     lcd_load_custom_chars_P(&petsd_logo[0][0]);
-#ifdef LCD_DEVVIEW
-    memset(lcd_glyph_digit, 0, sizeof(lcd_glyph_digit));  /* logo overwrote them */
-#endif
+    memset(lcd_glyph_id, 0, sizeof(lcd_glyph_id));  /* logo overwrote them */
     lcd_locate((LCD_COLS - 8) / 2 + 3, 0);
     for (uint8_t i = 0; i < 4; i++) lcd_putc(i);
     lcd_putc('+');
@@ -1140,17 +1180,12 @@ void menu_set_clock(void) {
 }
 
 void lcd_print_dir_entry(uint16_t i) {
-  char filename[16 + 1];
   entry_t *entry = browser_entry(i);
 
   if      (entry->flags & E_DIR)   lcd_puts_P(PSTR("DIR "));
   else if (entry->flags & E_IMAGE) lcd_puts_P(PSTR("IMG "));
   else lcd_printf("%3u ", entry->filesize);
-  memset (filename, 0, sizeof(filename));
-  ustrncpy(filename, entry->filename,
-           (LCD_COLS - 4) > 16 ? 16 : LCD_COLS - 4);
-  pet2asc((uint8_t *) filename);
-  lcd_puts(filename);
+  lcd_puts_petscii(entry->filename, (LCD_COLS - 4) > 16 ? 16 : LCD_COLS - 4);
 }
 
 void clear_command_buffer(void) {
