@@ -103,7 +103,8 @@ static uint8_t tolower_pet(uint8_t c) {
  *
  * In multi-drive mode the number is the CBM drive number (0 or 1) of
  * the current device instead and md_drive_given tells if a number was
- * present at all. An invalid drive returns a value >= max_part.
+ * present at all; "device.drive" (11.0, 8.1) names a drive of any device
+ * from PETSD2.CFG. An invalid drive returns a value >= max_part.
  */
 uint8_t parse_partition(uint8_t **buf) {
   uint8_t part=0;
@@ -134,6 +135,22 @@ uint8_t parse_partition(uint8_t **buf) {
 
 #ifdef CONFIG_MULTIDRIVE
   if (md_active) {
+    /* device.drive (e.g. 11.0 or 8.1): a drive of any device this unit
+       answers as, so C, LOAD, OPEN, $, S, R ... reach every drive */
+    if (digits && **buf == '.' && isdigit((*buf)[1])) {
+      uint8_t drive = 0, dev = md_find(part);
+
+      (*buf)++;
+      while (isdigit(**buf)) {
+        drive = drive * 10 + (**buf - '0');
+        (*buf)++;
+      }
+      md_drive_given = 1;
+      md_drive_req   = drive;
+      if (dev == MD_NO_DEVICE)
+        return MD_NO_SLOT;
+      return md_dev_drive_slot(dev, drive);
+    }
     md_drive_given = digits;
     md_drive_req   = part;
     if (!digits)

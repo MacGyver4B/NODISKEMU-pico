@@ -423,8 +423,15 @@ number of the addressed device, not a partition number:
 This matches CBM DOS 2 dual drives, so the BASIC 4 commands work as
 expected, e.g. `DIRECTORY D1,U8`, `DLOAD"NAME",D1,U8` or
 `COPY D0,"OLD" TO D1,"NEW",U8`. The `C` command copies between drive 0
-and drive 1 of the same device. Copying between two different bus
-addresses needs the computer in between.
+and drive 1 of the same device.
+
+Beyond CBM DOS, any drive of any address in PETSD2.CFG can be named as
+`address.drive` in front of the colon, wherever a drive number is
+allowed: `C11.0:NEW=8.1:OLD` copies between two addresses without the
+computer, `LOAD"9.0:PROG",8`, `OPEN 2,8,2,"11.1:DATA,S,R"`, `S`, `R`,
+`CD` and `$11.0` (also without colon, like `$1`) work the same way. An
+address that is not configured gives 74,DRIVE NOT READY. Errors are
+reported on the channel of the address the command was sent to.
 
 `CD`, `MD` and `RD` take the drive number right after the command:
 `CD1:GAMES`, `CD1/GAMES/ACTION/`, `CD1//` (root of the card),
