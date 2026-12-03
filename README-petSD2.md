@@ -17,10 +17,7 @@ Dateien; in `src/ieee.c` sind die Änderungen per `HAVE_ARCH_IEEE_LL` bzw.
 | `src/iecrelay.c/.h` | Relais IEEE → IEC: Namen/Befehle/Daten weiterreichen, Kanal vorab holen, AR6-Schnelllader (LOAD 1541/1571/1581, SAVE 1541/1571 einseitig) |
 | `configs/config-petSD2` | NODISKEMU-Konfiguration |
 | `pico/` | CMake-Build mit dem pico-sdk, Board-Dateien in `pico/boards/` |
-| `sim/petsd-sim.py`, `sim/README.md` | Startskript (Linux/macOS/Windows) für petSD+ (AVR) oder petSD2 mit xpet und Bedienfeld, englische Anleitung; `sim/firmware/` fertige Emulator-Firmware, `sim/sd-empty.img.gz` leere Karte |
-| `sim/petsdsim/` | petSD+ mit der unveränderten AVR-Firmware in simavr am simlink-Bus, Bedienfeld, EEPROM als Datei |
-| `sim/psdpanel/` | Bedienfeld des petSD+ (LCD 20×4, Tasten, ATtiny25, DS3231, Webseite) als eigene Bibliothek, genutzt von psd2sim (Rust) und von petsdsim (C, AVR-Original in simavr); `tools/lcdcmp.py` vergleicht die Anzeigen zweier Läufe |
-| `sim/psd2sim/` | Brücke: Firmware in picoem ([Fork mit Korrekturen](https://github.com/MacGyver4B/picoem/tree/rp2350b-fixes), Zweig `rp2350b-fixes`) an VICE (simlink, IEEE + IEC), Modell der SN75160/75161, SD-Kartenmodell, Testskripte |
+| Simulator | eigenes Repo [petsd-sim](https://github.com/MacGyver4B/petsd-sim): petSD+ (AVR in simavr) und petSD2 (picoem) an VICE per simlink, Bedienfeld im Browser, Testskripte |
 
 ## Belegung (GPIO)
 
@@ -121,19 +118,13 @@ SD-Karte. Fehlt die Datei, arbeitet das Relais mit dem normalen seriellen Protok
 
 ## Simulation und Tests
 
-picoem holt `cargo` selbst aus dem Fork (Zweig `rp2350b-fixes`: CPS-Bits, SIO
-GPIO_HI_OUT/OE, Gehäuseauswahl RP2350B mit neun ADC-Kanälen). Ein Bootrom-Abbild
-ist nicht nötig, weil die Emulator-Firmware ihn umgeht; `PICOEM_BOOTROM` lädt bei Bedarf trotzdem eins.
-Neben `sim/` wird nur `vice-lre-simlink/` gebraucht (VICE-Fork, Zweig `simlink`,
-gebaut). Pfade lassen sich in `sim/psd2sim/env.sh` überschreiben.
-
-```sh
-cd sim/psd2sim && cargo build --release
-AR6CRT=/pfad/ar6.crt ./test/mkwork.sh          # Testdaten nach $WORK (/tmp/psd)
-./test/run-tests.sh                             # 35 DOS-Tests an der SD-Karte
-./test/run-relay-tests.sh                       # Relais: std1541 ar1541 ar1571 ar1581 absent
-./test/run-relay-tests.sh ss1571 ds1571 std1581 # weitere Fälle
-```
+Die Simulatoren liegen im eigenen Repo
+[MacGyver4B/petsd-sim](https://github.com/MacGyver4B/petsd-sim): psd2sim (diese
+Firmware in picoem), petsdsim (die AVR-Firmware des petSD+ in simavr) und das
+gemeinsame Bedienfeld, jeweils per simlink an xpet aus
+[VICE-LRE-SIMLINK](https://github.com/MacGyver4B/VICE-LRE-SIMLINK) (Zweig
+`simlink`). Dort stehen auch Aufbau, Optionen und Testskripte. Die Firmware für
+psd2sim entsteht mit `cmake -DPSD2_EMU=1 -DPICO_BOARD=petsd2_dip40`.
 
 **Einstellungen (EEPROM):** 2 KB wie beim AVR angesprochen (`src/rp2350/arch-eeprom.c`).
 Beim ersten Zugriff sucht die Firmware am I²C-Bus: antworten 0x57 und 0x50 → 24C16-Typ
@@ -142,35 +133,7 @@ Beim ersten Zugriff sucht die Firmware am I²C-Bus: antworten 0x57 und 0x50 → 
 `PETSD2.EEP` im Wurzelverzeichnis der Karte (nur dann). Nur ein EEPROM bestücken.
 In psd2sim: `PSD_EEPROM=24c32|24c32@57|m24c16`, Inhalt in `PSD_EEPROM_FILE`.
 
-**Vergleich mit dem Original (petSD+, AVR):** `sim/petsdsim` (`make`, braucht simavr und
-`sim/psdpanel`) hängt dasselbe Bedienfeld an die unveränderte NODISKEMU-Firmware des
-petSD+ (LCD an PB0–3/PD3/PD4, I²C per softi2c an PC0/PC1, Tasten an ADC7). Beide
-laufen auch ohne Bus (`petsdsim -p -t ms fw.elf sd.img -`, `PSD2_SOLO=ms psd2sim -b dip40 …`).
-Gleiche Tastenfolge in simulierter Zeit mit `PSD_KEYS="7000:SEL:300,8500:NEXT:200"`
-(der AVR braucht bis zum Statusbild etwa 7 s länger, also dort entsprechend später),
-Uhr reproduzierbar mit `PSD_RTC_START=<Unix-Sekunden>`, Protokoll mit `PSD2_LCDDUMP=1`,
-dann `sim/psdpanel/tools/lcdcmp.py avr.log pico.log` – verglichen werden nur
-Bildschirme, die mindestens 100 ms stehen. Stand 22.11.: Startbild, Menü, Uhr
-stellen, Dateien blättern und Kontrast gleich; beide starten ohne gespeicherte
-Einstellungen als Gerät 11 (`CONFIG_DEFAULT_ADDR=11` wie beim petSD+).
-
-**petSD2 mit Bedienfeld** (Firmware aus `cmake -DPSD2_EMU=1 -DPICO_BOARD=petsd2_dip40`):
-`psd2sim -b dip40` bildet LCD, Tasten, ATtiny25 und DS3231 nach und zeigt beides
-auf einer Webseite (`-w port`, Vorgabe 8488): `http://localhost:8488/`. Tasten per
-Maus, Pfeil links/rechts/Eingabe oder Skript
-(`curl -X POST 'localhost:8488/key?k=SEL&ms=200'`, `&down=1`/`&down=0` zum Halten),
-die Anzeige als Text unter `/text`. `-k PREV` hält Tasten ab dem Start (Hardwaretest),
-`-r A02` zeigt den europäischen Zeichensatz (Vorgabe A00, passend zu
-`CONFIG_LCD_ROM_A02` der Firmware), `PSD2_LCDDUMP=1` schreibt jede Änderung der Anzeige ins Protokoll, `PSD2_TZ` setzt
-die Zeitzone der Uhr (Stunden, Vorgabe 1). Weil das Startbild 5 s steht, braucht
-xpet für die Tests eine Tastaturverzögerung:
-
-```sh
-export PSD2_BOARD=dip40 FW=../../pico/build-emu-dip40/petsd2.bin XARGS="-keybuf-delay 8000000"
-./test/run-tests.sh && ./test/run-relay-tests.sh
-```
-
-Ergebnisse (Stand 19.11.2026, PET 4032 in xpet, 23.104 Bytes, alles bytegleich):
+Ergebnisse in psd2sim (Stand 19.11.2026, PET 4032 in xpet, 23.104 Bytes, alles bytegleich):
 
 | Fall | LOAD | SAVE |
 |---|---|---|
@@ -180,8 +143,7 @@ Ergebnisse (Stand 19.11.2026, PET 4032 in xpet, 23.104 Bytes, alles bytegleich):
 | 1571 doppelseitig | AR6 bis Spur 35, dann normal | normal |
 | 1581 AR6 | 6.143 B/s (IEC) | normal |
 
-Bekannte Lücken: Burst (1571/1581); REL-Dateien in Images
-fehlen schon in NODISKEMU selbst.
+Bekannte Lücke: Burst (1571/1581).
 
 ## Lizenz
 
