@@ -61,6 +61,7 @@ void uart_putcrlf(void);
 /* on AVR points to the register file: it clobbers r6/r7 and may call */
 /* a random address depending on the contents of r3, r8 and r9.        */
 #ifdef __AVR__
+#  include <stdio.h>
 #  define printf(str,...) do {} while(0)
 #endif
 
