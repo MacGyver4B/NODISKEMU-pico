@@ -101,8 +101,6 @@ uint8_t md_dev_drive_slot(uint8_t dev, uint8_t drive) {
   if (dev >= MD_MAX_DEVICES || drive >= MD_DRIVES)
     return MD_NO_SLOT;
   slot = md_dev[dev].slot[drive];
-  if (slot == MD_NO_SLOT && drive == 1 && !md_drive_exact)
-    slot = md_dev[dev].slot[0];
   return slot;
 }
 
