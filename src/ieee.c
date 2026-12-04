@@ -456,16 +456,13 @@ void ieee488_BusIdle(void) {
  * then already pulled NRFD (and set up listen mode); releasing NRFD/NDAC now
  * would let the controller see no device for a moment and report
  * ?DEVICE NOT PRESENT (seen when the PET addressed the drive again while a
- * U1 command was still being processed). The ATN interrupt is held off
- * during the check, so it cannot slip in between. */
-/* Release the bus only if no new ATN cycle has begun.  Check and release
-   must not be torn apart by the ATN interrupt, so interrupts are blocked
-   globally for these few cycles: blocking only the ATN interrupt let a
-   timer interrupt (button poll, ~38 us) run in between, the drive stayed
-   talker while the PET sent ATN right after a byte (BASIC 4 DIRECTORY,
-   TALK without UNTALK) and acknowledged too late for the kernal, which
-   checks NRFD/NDAC 10 us after ATN (?DEVICE NOT PRESENT).  An ATN edge in
-   the block stays pending and is served right after it. */
+ * U1 command was still being processed). Check and release must not be torn
+ * apart, so all interrupts are held off for these few cycles: holding off
+ * only the ATN interrupt let a timer interrupt (button poll, ~38 us) run in
+ * between, the drive stayed talker while the PET sent ATN right after a byte
+ * (BASIC 4 DIRECTORY, TALK without UNTALK) and acknowledged too late for the
+ * kernal, which checks NRFD/NDAC 10 us after ATN. An ATN edge in the block
+ * stays pending and is served right after it. */
 static void ieee488_BusIdleUnlessAtn(void) {
   ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
     if (!ieee488_ATN_received)
