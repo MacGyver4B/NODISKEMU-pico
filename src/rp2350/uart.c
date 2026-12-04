@@ -19,17 +19,26 @@ void hwuart_flush(void);
 #include "uart.h"
 
 #ifdef PSD2_EMU
-static char line[200];
+static char line[201];                  /* + Endnull fuer SYS_WRITE0 */
 static unsigned int linelen;
+#endif
+
+#ifdef PSD2_EMU
+/* ARM-Semihosting SYS_WRITE0: psd2sim (picoem .semihosting) holt den Text
+   ab, ohne dass simulierte Zeit vergeht. Nur im Emulator: auf echter
+   Hardware ohne Debugger endet BKPT 0xAB im HardFault. */
+static void semihost_write0(const char *s) {
+  register uint32_t r0 __asm__("r0") = 0x04;
+  register const char *r1 __asm__("r1") = s;
+  __asm volatile ("bkpt 0xab" : "+r" (r0) : "r" (r1) : "memory");
+}
 #endif
 
 void uart_flush(void) {
 #ifdef PSD2_EMU
   if (linelen) {
-    for (unsigned int i = 0; i < linelen; i++)
-      EMU_MBOX->buf[i] = line[i];
-    EMU_MBOX->len = linelen;
-    emu_call(EMU_PRINT);
+    line[linelen] = 0;
+    semihost_write0(line);
     linelen = 0;
   }
 #else
@@ -40,7 +49,7 @@ void uart_flush(void) {
 void uart_putc(char c) {
 #ifdef PSD2_EMU
   line[linelen++] = c;
-  if (c == '\n' || linelen == sizeof line)
+  if (c == '\n' || linelen == sizeof line - 1)
     uart_flush();
 #else
   hwuart_putc(c);
