@@ -45,6 +45,7 @@
 #include <stdlib.h>
 #include <stdbool.h>
 
+#include <util/delay.h>
 #include "uart.h"
 #include "buffers.h"
 #include "d64ops.h"
@@ -458,6 +459,8 @@ void ieee488_BusIdle(void) {
  * during the check, so it cannot slip in between. */
 static void ieee488_BusIdleUnlessAtn(void) {
   ieee488_DisableAtnInterrupt();
+  if (ieee488_TE75161 == TE_TALK)       /* Versuch: Timer-Interrupt (~30 us) */
+    _delay_us(30);                      /* in der Sperre nachstellen */
   if (!ieee488_ATN_received)
     ieee488_BusIdle();
   ieee488_EnableAtnInterrupt();
