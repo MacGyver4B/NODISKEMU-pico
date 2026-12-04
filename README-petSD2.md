@@ -1,6 +1,6 @@
 # NODISKEMU-pico – petSD2+IEC
 
-Fork von [NODISKEMU](https://github.com/nils-eilers/NODISKEMU) (Stand 1.2.0) mit einer
+Fork von [NODISKEMU](https://github.com/nils-eilers/NODISKEMU) (Basis 1.3.1, d. h. 1.4 RC) mit einer
 Portierung auf den RP2350B (Olimex RP2350-PICO2-XL/XXL oder RP2350-PICO2-BB48/BB48R) und
 einem Relais vom IEEE-488-Bus des PET zu seriellen IEC-Laufwerken (1541, 1571, 1581).
 Am IEEE-Bus arbeitet es wie der petSD+ mit SN75160/SN75161.
