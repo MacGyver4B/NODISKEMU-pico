@@ -1764,7 +1764,7 @@ void fatops_init(uint8_t preserve_path) {
 #ifdef CONFIG_MULTIDRIVE
   /* Legacy mode: every partition gets its own volume structure */
   for (part = 0; part < CONFIG_MAX_PARTITIONS; part++)
-    partition[part].fatfs = &fatvol[part < CONFIG_MAX_VOLUMES ? part : 0];
+    part_fatfs(part) = &fatvol[part < CONFIG_MAX_VOLUMES ? part : 0];
 #endif
 
   max_part = 0;
@@ -2147,12 +2147,12 @@ void fat_create_image(uint8_t part, uint8_t *name, uint8_t *id, uint8_t mount) {
 
   path.part    = part;
   path.dir.fat = partition[part].current_dir.fat;
-  partition[part].fatfs->curr_dir = path.dir.fat;
+  part_fatfs(part)->curr_dir = path.dir.fat;
   pet2asc(name);
 
   /* an existing file is never touched, the mounted image stays */
   FILINFO finfo;
-  if (f_stat(partition[part].fatfs, name, &finfo) == FR_OK) {
+  if (f_stat(part_fatfs(part), name, &finfo) == FR_OK) {
     set_error(ERROR_FILE_EXISTS);
     return;
   }
@@ -2163,9 +2163,9 @@ void fat_create_image(uint8_t part, uint8_t *name, uint8_t *id, uint8_t mount) {
 
   if (partition[part].fop == &d64ops && image_unmount(part))
     goto out;
-  partition[part].fatfs->curr_dir = path.dir.fat;
+  part_fatfs(part)->curr_dir = path.dir.fat;
 
-  res = f_open(partition[part].fatfs, &partition[part].imagehandle, name,
+  res = f_open(part_fatfs(part), &partition[part].imagehandle, name,
                FA_CREATE_NEW | FA_READ | FA_WRITE);
   if (res != FR_OK) {
     parse_error(res, 0);
@@ -2176,7 +2176,7 @@ void fat_create_image(uint8_t part, uint8_t *name, uint8_t *id, uint8_t mount) {
   res = f_lseek(&partition[part].imagehandle, size);
   if (res != FR_OK || partition[part].imagehandle.fsize != size) {
     f_close(&partition[part].imagehandle);
-    f_unlink(partition[part].fatfs, name);
+    f_unlink(part_fatfs(part), name);
     set_error(res != FR_OK ? ERROR_DRIVE_NOT_READY : ERROR_DISK_FULL);
     goto out;
   }
