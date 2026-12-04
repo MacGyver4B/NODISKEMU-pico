@@ -37,6 +37,9 @@
 #include "errormsg.h"
 #include "fatops.h"
 #include "imgcache.h"
+#ifdef CONFIG_IMGCACHE
+#  include "psram.h"
+#endif
 #include "ff.h"
 #include "filesystem.h"
 #include "i2c.h"
@@ -110,7 +113,15 @@ int main(void) {
   rtc_init();    // accesses I2C
   disk_init();   // accesses card
 #ifdef CONFIG_IMGCACHE
-  imgcache_init(); // PSRAM for disk images, if there is one
+  {
+    /* PSRAM for disk images, if there is one; the size it found goes to
+       the debug output (MB in hex, "PSRAM 00 MB" = none) */
+    imgcache_init();
+    uart_puts_P(PSTR("PSRAM "));
+    uart_puthex((uint8_t)(psram_size() >> 20));
+    uart_puts_P(PSTR(" MB"));
+    uart_putcrlf();
+  }
 #endif
   read_configuration(); // restores configuration, may change device address
 
