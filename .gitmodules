@@ -1,0 +1,3 @@
+[submodule "ext/cit"]
+	path = ext/cit
+	url = https://github.com/MacGyver4B/CIT.git
