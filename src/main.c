@@ -36,6 +36,7 @@
 #include "eeprom-conf.h"
 #include "errormsg.h"
 #include "fatops.h"
+#include "imgcache.h"
 #include "ff.h"
 #include "filesystem.h"
 #include "i2c.h"
@@ -108,6 +109,9 @@ int main(void) {
   /* should be placed after system_init_late() */
   rtc_init();    // accesses I2C
   disk_init();   // accesses card
+#ifdef CONFIG_IMGCACHE
+  imgcache_init(); // PSRAM for disk images, if there is one
+#endif
   read_configuration(); // restores configuration, may change device address
 
   filesystem_init(0);

@@ -39,6 +39,7 @@
 #include "ustring.h"
 #include "wrapops.h"
 #include "d64ops.h"
+#include "imgcache.h"
 #include "menu.h"
 
 #define D41_ERROR_OFFSET 174848
@@ -2764,6 +2765,9 @@ void d64_bam_forget(uint8_t part) {
 }
 
 void d64_unmount(uint8_t part) {
+  /* the pages of this image in the PSRAM are free again */
+  imgcache_forget(part);
+
   /* invalidate BAM buffers that point to the current partition */
   d64_bam_forget(part);
 

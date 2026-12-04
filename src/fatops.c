@@ -50,6 +50,7 @@
 #include "ustring.h"
 #include "wrapops.h"
 #include "fatops.h"
+#include "imgcache.h"
 #include "menu.h"
 
 #define P00_HEADER_SIZE       26
@@ -1900,6 +1901,10 @@ uint8_t image_read(uint8_t part, DWORD offset, void *buffer, uint16_t bytes) {
   FRESULT res;
   UINT bytesread;
 
+#ifdef CONFIG_IMGCACHE
+  return imgcache_read(part, offset, buffer, bytes);
+#endif
+
   if (offset != (DWORD)-1) {
     res = f_lseek(&partition[part].imagehandle, offset);
     if (res != FR_OK) {
@@ -1935,6 +1940,10 @@ uint8_t image_read(uint8_t part, DWORD offset, void *buffer, uint16_t bytes) {
 uint8_t image_write(uint8_t part, DWORD offset, void *buffer, uint16_t bytes, uint8_t flush) {
   FRESULT res;
   UINT byteswritten;
+
+#ifdef CONFIG_IMGCACHE
+  return imgcache_write(part, offset, buffer, bytes, flush);
+#endif
 
   if (offset != (DWORD)-1) {
     res = f_lseek(&partition[part].imagehandle, offset);

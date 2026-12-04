@@ -56,6 +56,7 @@
 #  include "parser.h"
 #endif
 #include "fatops.h"
+#include "imgcache.h"
 #include "fileops.h"
 #include "filesystem.h"
 #include "led.h"
@@ -1416,6 +1417,7 @@ void handle_card_changes(void) {
     set_busy_led(1);
     // If the disk was changed the buffer contents are useless
     if (disk_state == DISK_CHANGED || disk_state == DISK_REMOVED) {
+      imgcache_forget_all();
       free_multiple_buffers(FMB_ALL);
       prt_reset();
       // FIXME change_init();
@@ -1454,6 +1456,7 @@ void ieee_mainloop(void) {
     // We are allowed to do here whatever we want for any time long
     // as long as the ATN interrupt stays enabled
     handle_card_changes();
+    imgcache_background();
     prt_tick();
     rtc_poll();
     handle_lcd();

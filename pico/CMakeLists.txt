@@ -57,7 +57,7 @@ add_executable(petsd2
 )
 # Disk-Images ueber den Kern von CIT (Submodul ext/cit)
 set(CITCORE ${TOP}/ext/cit/core)
-target_sources(petsd2 PRIVATE ${NDE}/imgcore.c
+target_sources(petsd2 PRIVATE ${NDE}/imgcore.c ${NDE}/imgcache.c ${NDE}/rp2350/psram.c
   ${CITCORE}/format.c ${CITCORE}/alloc.c ${CITCORE}/dos30.c ${CITCORE}/hddos.c ${CITCORE}/rel.c)
 if(PSD2_MD)
   target_sources(petsd2 PRIVATE ${NDE}/multidrive.c ${NDE}/printer.c)
