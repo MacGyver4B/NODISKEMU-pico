@@ -45,6 +45,7 @@
 #include <stdlib.h>
 #include <stdbool.h>
 
+#include "atomic.h"
 #include "uart.h"
 #include "buffers.h"
 #include "d64ops.h"
@@ -457,11 +458,19 @@ void ieee488_BusIdle(void) {
  * ?DEVICE NOT PRESENT (seen when the PET addressed the drive again while a
  * U1 command was still being processed). The ATN interrupt is held off
  * during the check, so it cannot slip in between. */
+/* Release the bus only if no new ATN cycle has begun.  Check and release
+   must not be torn apart by the ATN interrupt, so interrupts are blocked
+   globally for these few cycles: blocking only the ATN interrupt let a
+   timer interrupt (button poll, ~38 us) run in between, the drive stayed
+   talker while the PET sent ATN right after a byte (BASIC 4 DIRECTORY,
+   TALK without UNTALK) and acknowledged too late for the kernal, which
+   checks NRFD/NDAC 10 us after ATN (?DEVICE NOT PRESENT).  An ATN edge in
+   the block stays pending and is served right after it. */
 static void ieee488_BusIdleUnlessAtn(void) {
-  ieee488_DisableAtnInterrupt();
-  if (!ieee488_ATN_received)
-    ieee488_BusIdle();
-  ieee488_EnableAtnInterrupt();
+  ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
+    if (!ieee488_ATN_received)
+      ieee488_BusIdle();
+  }
 }
 
 
