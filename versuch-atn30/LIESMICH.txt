@@ -1,0 +1,13 @@
+Versuch ATN 30 us - NUR ZUM TESTEN
+
+petSD+-Firmware (AVR, ATmega1284P) auf dem Stand vor 5070df3 (EIMSK-Sperre).
+In ieee488_BusIdleUnlessAtn() wartet sie absichtlich 30 us und stellt damit
+den Timer-Interrupt nach (Aenderung: Commit dieses Branches, src/ieee.c).
+
+Erwartung aus der Simulation: jedes DIRECTORY unter BASIC 4 bricht mit
+?DEVICE NOT PRESENT ab.
+- Bricht es real auch ab: das Modell stimmt.
+- Bricht es real nicht ab: der echte petSD+ quittiert ATN anders als simuliert.
+
+Die Versionsmeldung ist unveraendert. Nach dem Test bitte wieder die
+regulaere Firmware aufspielen.
