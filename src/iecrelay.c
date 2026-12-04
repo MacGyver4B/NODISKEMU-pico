@@ -23,6 +23,19 @@
 #include "iecrelay.h"
 #include "iec-host.h"
 #include "timer.h"
+#include <stdarg.h>
+
+/* Debugausgabe ueber uart.c (im Emulator: Postfach an psd2sim). printf
+   selbst laeuft ohne stdio-Bibliothek ins Leere. */
+static void rlog(const char *f, ...) {
+  char b[128];
+  va_list a;
+  va_start(a, f);
+  vsnprintf(b, sizeof b, f, a);
+  va_end(a);
+  uart_puts_P(b);
+}
+#define printf rlog
 
 #define CHUNK 254
 #define BUF0  65536             /* Kanal 0 (LOAD) ganz, fuer Schnelllader */
@@ -637,6 +650,63 @@ static void ar_errchan(void) {
 }
 
 /* 0 ok, 1 Fehler gemeldet (Fehlerkanal bereit), -1 AR6 nicht moeglich */
+/* SAVE auf die 1581 mit dem AR6-Speichercode (wie AR6 $8E06, Tabelle $9E9E):
+   ROM $9A4B..$9BEE (12 x 35 Bytes) nach $059B, "M-E" $05F4 mit Name und $A0.
+   Die Datei ist schon offen, die Ladeadresse liegt im Kanalpuffer; der
+   Laufwerkscode uebernimmt den ersten Block (T/S aus der Jobtabelle) und
+   stellt den Kanal auf Puffer 1 ($0400) um. Blockformat wie bei der 1541:
+   Byte 0 = verbleibende Bloecke (0 = letzter), Byte 1 = Pufferzeiger des
+   letzten Blocks, dann 254 Datenbytes ab der Ladeadresse. Den letzten Block
+   schreibt das DOS beim CLOSE. Jedes Byte mit Handshake (CLK frei = bereit). */
+static int ar_save1581(const uint8_t *nm, size_t nn, const uint8_t *d, size_t len, size_t n) {
+  uint8_t me[6 + 16], blk[256];
+  size_t k = 0, r = len - 254 * (n - 1);
+
+  me[k++] = 'M'; me[k++] = '-'; me[k++] = 'E'; me[k++] = 0xf4; me[k++] = 0x05;
+  for (size_t i = 0; i < nn && i < 16; i++)
+    me[k++] = nm[i];
+  me[k++] = 0xa0;
+  iec_err = 0;
+  ar_mw(0x059b, AR(0x9a4b), 420);
+  printf("relay 1581 SAVE: Upload %s\r\n", iec_err ? "Fehler" : "ok");
+  if (!iec_err)
+    c_write(0x6f, me, k, 1);
+  if (iec_err) {                          /* Rest normal schreiben */
+    set(0);
+    iec_err = 0;
+    c_write(0x61, d + 2, len - 2, 1);
+    c_close(1);
+    ar_errchan();
+    return 1;
+  }
+  set(IEC_DATA);
+  for (size_t i = 0; i < n; i++) {
+    size_t m = i + 1 < n ? 254 : r;
+    memset(blk, 0, sizeof blk);
+    blk[0] = (uint8_t)(n - 1 - i);
+    blk[1] = (uint8_t)(r + 2);
+    memcpy(blk + 2, d + 254 * i, m);
+    printf("relay 1581 SAVE: Block %u/%u\r\n", (unsigned)i + 1, (unsigned)n);
+    for (int b = 0; b < 256; b++) {
+      if (ar_send(blk[b]) < 0) {          /* z. B. 72 DISK FULL */
+        printf("relay 1581 SAVE: Block %u Byte %d keine Bereitschaft\r\n", (unsigned)i, b);
+        set(0);
+        ar_at(iec_now() + US(5000));
+        ar_errchan();
+        return 1;
+      }
+    }
+  }
+  ar_at(iec_now() + US(2000));
+  set(0);
+  ar_at(iec_now() + US(2000));
+  iec_err = 0;
+  printf("relay 1581 SAVE: CLOSE\r\n");
+  c_close(1);
+  ar_errchan();
+  return iec_err || clen[15] < 2 || bufn[15][0] != '0' || bufn[15][1] != '0';
+}
+
 static int ar_savefile(const uint8_t *nm, size_t nn, const uint8_t *d, size_t len) {
   uint8_t cmd[260], blk[256];
   size_t n, r;
@@ -661,7 +731,7 @@ static int ar_savefile(const uint8_t *nm, size_t nn, const uint8_t *d, size_t le
     }
     cvalid[15] = false;
     c_write(0x6f, (const uint8_t *)"U0>M0", 5, 1);   /* 1541-Modus wie beim LOAD */
-  } else if (ty != 1541) {
+  } else if (ty != 1541 && ty != 1581) {
     return -1;
   }
   n = (len + 253) / 254;
@@ -680,6 +750,8 @@ static int ar_savefile(const uint8_t *nm, size_t nn, const uint8_t *d, size_t le
   ar_errchan();
   if (iec_err || clen[15] < 2 || bufn[15][0] != '0' || bufn[15][1] != '0')
     return 1;
+  if (ty == 1581)
+    return ar_save1581(nm, nn, d, len, n);
   if (ar_upload_x(0x8e65, 2, 0x044f) < 0)
     return -1;
   ar_send((uint8_t)n);
