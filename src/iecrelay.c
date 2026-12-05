@@ -109,7 +109,30 @@ static int __not_in_flash_func(c_send)(uint8_t b, int eoi) {
   return c_wait(IEC_DATA, IEC_DATA, 1000);
 }
 
+/* Fast Serial: Byte als 8 SRQ-Takte ausgeben, MSB zuerst, DATA high = 1,
+   Bit gilt bei steigender SRQ-Flanke (wie CNT/SP der 6526 im C128). Mit
+   c_fast kuendigt sich der Rechner vor jedem ATN mit $FF als schnell an
+   (C128-Kernal $E362), daran erkennt die 1571/1581 Burst. */
+static int c_fast;
+static void __not_in_flash_func(c_fast_send)(uint8_t b) {
+  uint8_t p0 = pull;
+  for (int i = 7; i >= 0; i--) {
+    uint8_t p = (uint8_t)((p0 | IEC_SRQ) & ~IEC_DATA);
+    if (!(b & (1u << i)))
+      p |= IEC_DATA;
+    set(p);
+    wait_us(4);
+    set((uint8_t)(p & ~IEC_SRQ));
+    wait_us(4);
+  }
+  set(p0);
+}
+
 static int __not_in_flash_func(c_atn)(uint8_t b1, int b2) {
+  if (c_fast) {
+    c_fast_send(0xff);
+    wait_us(40);
+  }
   c_on(IEC_ATN | IEC_CLK);
   c_off(IEC_DATA);
   settle();
@@ -258,8 +281,40 @@ static uint8_t ar_name[256];
 static size_t ar_namelen;
 static uint8_t ar_sbuf[BUF0];
 static size_t ar_slen;
-static uint8_t ar_trk[36][21][256];
-static uint8_t ar_have[36][21];
+/* Spurpuffer: 36 Plaetze fuer bis zu 70 Spuren (doppelseitige 1571),
+   Platz per Spurnummer gesucht, sonst der am laengsten unbenutzte */
+#define AR_SLOTS 36
+static uint8_t ar_trk[AR_SLOTS][21][256];
+static uint8_t ar_have[AR_SLOTS][21];
+static uint8_t ar_slot_tr[AR_SLOTS];
+static uint32_t ar_slot_use[AR_SLOTS], ar_use;
+static int ar_maxtr = 35;               /* 70 im 1571-Modus */
+static uint8_t ar_patch = 0x2c;         /* $0208 -> $03A7: BIT (1541) bzw. STA (1571) */
+static uint8_t ar_1801;                 /* 1571: Port A der VIA 1 mit 1 MHz */
+
+static int ar_slot(int tr, int alloc) {
+  int lru = 0;
+  for (int i = 0; i < AR_SLOTS; i++) {
+    if (ar_slot_tr[i] == tr) {
+      ar_slot_use[i] = ++ar_use;
+      return i;
+    }
+    if (ar_slot_use[i] < ar_slot_use[lru])
+      lru = i;
+  }
+  if (!alloc)
+    return -1;
+  ar_slot_tr[lru] = (uint8_t)tr;
+  ar_slot_use[lru] = ++ar_use;
+  memset(ar_have[lru], 0, sizeof ar_have[lru]);
+  return lru;
+}
+
+static void ar_cache_clear(void) {
+  memset(ar_slot_tr, 0, sizeof ar_slot_tr);
+  memset(ar_slot_use, 0, sizeof ar_slot_use);
+  memset(ar_have, 0, sizeof ar_have);
+}
 static unsigned ar_fallback;
 static int ar_first;
 static unsigned ar_p0 = 14;             /* erste Abtastung nach W: 1541 +14, 1581 +10 */
@@ -419,14 +474,17 @@ static int __not_in_flash_func(ar_block)(uint8_t *buf) {
 }
 
 static int ar_sectors(int tr) {
+  if (tr > 35)
+    tr -= 35;                           /* zweite Seite der 1571 wie die erste */
   return tr < 18 ? 21 : tr < 25 ? 19 : tr < 31 ? 18 : 17;
 }
 
 static int ar_track(int tr) {
   uint8_t buf[256];
-  int s, cnt, got = 0, e;
-  if (tr < 1 || tr > 35)
+  int s, cnt, got = 0, e, sl;
+  if (tr < 1 || tr > ar_maxtr)
     return -1;
+  sl = ar_slot(tr, 1);
   ar_wtr = tr;
   if (ar_send(0xe0) < 0 || ar_send((uint8_t)tr) < 0 || ar_send(0) < 0) {
     ar_why = "Spur: Befehl nicht angenommen";
@@ -447,8 +505,8 @@ static int ar_track(int tr) {
       break;
     e = ar_block(buf);
     if (e == 0) {
-      memcpy(ar_trk[tr][s], buf, 256);
-      ar_have[tr][s] = 1;
+      memcpy(ar_trk[sl][s], buf, 256);
+      ar_have[sl][s] = 1;
       got++;
     } else if (e == -1) {
       ar_why = "Spur: kein Block"; ar_ws = s;
@@ -462,12 +520,17 @@ static int ar_track(int tr) {
 }
 
 static uint8_t *ar_sector(int tr, int s) {
-  if (tr < 1 || tr > 35 || s < 0 || s >= ar_sectors(tr))
+  if (tr < 1 || tr > ar_maxtr || s < 0 || s >= ar_sectors(tr))
     return NULL;
-  for (int tries = 0; !ar_have[tr][s] && tries < 3; tries++)
+  for (int tries = 0; tries < 3; tries++) {
+    int sl = ar_slot(tr, 0);
+    if (sl >= 0 && ar_have[sl][s])
+      return ar_trk[sl][s];
     if (ar_track(tr) < 0)
       return NULL;
-  return ar_have[tr][s] ? ar_trk[tr][s] : NULL;
+  }
+  int sl = ar_slot(tr, 0);
+  return sl >= 0 && ar_have[sl][s] ? ar_trk[sl][s] : NULL;
 }
 
 static void ar_mw(int addr, const uint8_t *src, int n) {
@@ -484,7 +547,14 @@ static void ar_mw(int addr, const uint8_t *src, int n) {
 
 static int ar_upload_x(int src2, int pages, int start) {
   uint8_t me[] = { 'M', '-', 'E', 0x50, 0x01, 0, 0, 0, 0x2c, 0xa0 };
+  me[8] = ar_patch;
   me[5] = (uint8_t)pages;
+  if (ar_patch == 0x8d) {
+    /* wie AR6 $8903: erst jetzt auf 1 MHz, die DOS-Befehle davor (OPEN beim
+       SAVE) laufen noch mit 2 MHz */
+    uint8_t mw[7] = { 'M', '-', 'W', 0x01, 0x18, 1, ar_1801 };
+    c_write(0x6f, mw, sizeof mw, 1);
+  }
   me[6] = (uint8_t)start;
   me[7] = (uint8_t)(start >> 8);
   iec_err = 0;
@@ -557,6 +627,51 @@ static int ar_detect(void) {
   return n && b[0] == 0xe6 ? 1571 : 1541;
 }
 
+/* 1570/1571 (gleiche Kennung) immer im 1571-Modus mit 2 MHz betreiben: nur
+   dann gibt es Burst, das DOS rechnet doppelt so schnell und kennt bei
+   doppelseitigen Disketten beide Seiten. Einseitige und gewendete
+   1541-Disketten bleiben unberuehrt, das DOS nutzt Seite 2 nur bei
+   doppelseitiger BAM. Nach dem Einschalten steht die 1571 im 1541-Modus. */
+static void ar_mode71(void) {
+  set(0);
+  c_write(0x6f, (const uint8_t *)"U0>M1", 5, 1);
+  wait_us(20000);
+  cvalid[15] = false;
+}
+
+/* 1571 wie AR6 ($89D0, $8903): im 1571-Modus bleiben (das DOS kennt dann
+   beide Seiten und faehrt Spur 36-70 ueber die Jobs selbst an), nur den
+   Takt per VIA1 Port A ($1801 Bit 5) auf 1 MHz stellen. Der Laufwerkscode
+   schaltet um jeden DOS-Job auf 2 MHz und zurueck ($03A7 = STA statt BIT,
+   ueber das Byte hinter der M-E-Adresse) und am Ende wieder auf 2 MHz.
+   AR6 nimmt diesen Weg, wenn ($1801 + 1) & $78 = $38 ist; sonst wie 1541
+   ueber U0>M0 (nur einseitig). Rueckgabe 1 = 1571-Weg, 0 = 1541-Modus. */
+static int ar_1571_prepare(void) {
+  static const uint8_t mr[] = { 'M', '-', 'R', 0x01, 0x18, 1 };
+  uint8_t v = 0;
+  int eoi = 0;
+  c_write(0x6f, (const uint8_t *)"U0>M1", 5, 1);
+  wait_us(20000);
+  c_write(0x6f, mr, sizeof mr, 1);
+  size_t n = c_read_channel(15, &v, 1, &eoi);
+  cvalid[15] = false;
+  if (n == 1 && ((v + 1) & 0x78) == 0x38) {
+    ar_1801 = (uint8_t)(v & 0xdf);      /* 1 MHz; gesetzt erst vor dem Upload */
+    ar_patch = 0x8d;
+    ar_maxtr = 70;
+    return 1;
+  }
+  c_write(0x6f, (const uint8_t *)"U0>M0", 5, 1);       /* 1541-Modus */
+  ar_patch = 0x2c;
+  ar_maxtr = 35;
+  return 0;
+}
+
+static void ar_1541_defaults(void) {
+  ar_patch = 0x2c;
+  ar_maxtr = 35;
+}
+
 static long ar_loadfile(const uint8_t *nm, size_t nn, uint8_t *out, size_t max) {
   const uint8_t *sec, *p = nm;
   int tr = 18, s = 1, hops = 0, ft = -1, fs = 0;
@@ -566,7 +681,7 @@ static long ar_loadfile(const uint8_t *nm, size_t nn, uint8_t *out, size_t max) 
   else if (nn >= 1 && p[0] == ':') { p++; nn--; }
   for (size_t i = 0; i < nn; i++)
     if (p[i] == ',') nn = i;
-  memset(ar_have, 0, sizeof ar_have);
+  ar_cache_clear();
   if (ar_upload_x(0x94cc, 2, 0x0331) < 0)
     return -1;
   while (tr && ft < 0 && hops++ < 20) {
@@ -707,18 +822,31 @@ static int ar_save1581(const uint8_t *nm, size_t nn, const uint8_t *d, size_t le
   return iec_err || clen[15] < 2 || bufn[15][0] != '0' || bufn[15][1] != '0';
 }
 
+/* Vergleichsmessungen: Uebertragungsart erzwingen. 0 = automatisch (AR6,
+   dann Burst, dann Standard), 1 = nur AR6, 2 = nur Burst, 3 = nur Standard.
+   Kein Bedienweg; im Emulator setzt psd2sim den Wert (PSD2_SET). */
+volatile uint8_t relay_force;
+static uint64_t load_t0;
+static bool load_on;
+
 static int ar_savefile(const uint8_t *nm, size_t nn, const uint8_t *d, size_t len) {
   uint8_t cmd[260], blk[256];
   size_t n, r;
 
   int ty;
-  if (len < 2)
-    return -1;
+  ar_why = "?"; ar_ws = -1;
   ty = ar_last_ty = ar_detect();
-  if (ty == 1571) {
-    /* doppelseitige Diskette: im 1541-Modus wuerde die BAM der zweiten
-       Seite nicht gepflegt, also normal speichern. BAM-Byte 3 ($0703 nach
-       I0) hat Bit 7 bei doppelseitig. */
+  if (ty == 1571)
+    ar_mode71();
+  if (len < 2 || relay_force == 2 || relay_force == 3) {
+    ar_why = "erzwungen/kurz";
+    return -1;
+  }
+  ar_1541_defaults();
+  if (ty == 1571 && !ar_1571_prepare()) {
+    /* 1541-Modus (Takt nicht umschaltbar): bei doppelseitiger Diskette
+       wuerde die BAM der zweiten Seite nicht gepflegt, also normal
+       speichern. BAM-Byte 3 ($0703 nach I0) hat Bit 7 bei doppelseitig. */
     static const uint8_t mr[] = { 'M', '-', 'R', 0x03, 0x07, 1 };
     uint8_t b0 = 0x80;
     int eoi = 0;
@@ -727,16 +855,19 @@ static int ar_savefile(const uint8_t *nm, size_t nn, const uint8_t *d, size_t le
     if (c_read_channel(15, &b0, 1, &eoi) != 1 || (b0 & 0x80)) {
       cvalid[15] = false;
       ar_last_ty = 0;
+      ar_why = "1541-Modus, doppelseitig";
       return -1;
     }
     cvalid[15] = false;
-    c_write(0x6f, (const uint8_t *)"U0>M0", 5, 1);   /* 1541-Modus wie beim LOAD */
-  } else if (ty != 1541 && ty != 1581) {
+  } else if (ty != 1541 && ty != 1571 && ty != 1581) {
+    ar_why = "Laufwerkstyp"; ar_ws = ty;
     return -1;
   }
   n = (len + 253) / 254;
-  if (n > 255)
+  if (n > 255) {
+    ar_why = "zu lang";
     return -1;
+  }
   if (nn && nm[0] == '@') {               /* ersetzen: erst loeschen */
     cmd[0] = 'S';
     memcpy(cmd + 1, nm + 1, nn - 1);
@@ -752,8 +883,11 @@ static int ar_savefile(const uint8_t *nm, size_t nn, const uint8_t *d, size_t le
     return 1;
   if (ty == 1581)
     return ar_save1581(nm, nn, d, len, n);
-  if (ar_upload_x(0x8e65, 2, 0x044f) < 0)
+  if (ar_upload_x(0x8e65, 2, 0x044f) < 0) {
+    if (!*ar_why || ar_why[0] == '?')
+      ar_why = "Upload: M-E nicht angenommen";
     return -1;
+  }
   ar_send((uint8_t)n);
   ar_at(iec_now() + US(1300));            /* CLK frei = Diskette voll */
   if (!(iec_in() & IEC_CLK)) {
@@ -770,6 +904,8 @@ static int ar_savefile(const uint8_t *nm, size_t nn, const uint8_t *d, size_t le
     blk[0] = (uint8_t)(n - 1 - i);
     blk[1] = (uint8_t)(r + 2);
     memcpy(blk + 2, d + 254 * i, m);
+    printf("relay SAVE Block %u/%u bei %lu ms\r\n", (unsigned)i + 1, (unsigned)n,
+           (unsigned long)(iec_now() / iec_cyc_per_us / 1000));
     if (ar_ready(3000000) < 0) {
       ar_loaded = false;
       set(0);
@@ -799,30 +935,168 @@ static inline void irq_restore(uint32_t s) {
   __asm volatile ("msr primask, %0" :: "r" (s) : "memory");
 }
 
+/* ============ Burst-Fastload (1571 im 1571-Modus, 1581) ===================
+   Nach dem Testprogramm relay.c (VICE-LRE-SIMLINK, fs_load) bzw. dem
+   C128-Kernal $F3EE: "U0" + $1F + Name auf Kanal 15 (mit $FF vor dem ATN),
+   dann vor jedem Byte CLK umschalten, das Laufwerk antwortet mit einem
+   Fast-Serial-Byte (Empfang per PIO). Je Block ein Status: 0/1 = voller
+   Block (254 Bytes, im ersten Ladeadresse + 252), $1F = letzter Block, dann
+   Anzahl; 2 = Datei fehlt; sonst Fehler. */
+static void __not_in_flash_func(fs_toggle)(void) {
+  if (pull & IEC_CLK)
+    c_off(IEC_CLK);
+  else
+    c_on(IEC_CLK);
+}
+
+static int __not_in_flash_func(fs_bytes)(uint8_t *out, long *n, size_t max, int cnt) {
+  for (int i = 0; i < cnt; i++) {
+    int b = iec_fs_rx_get(200000);
+    if (b < 0 || (size_t)*n >= max)
+      return -1;
+    out[(*n)++] = (uint8_t)b;
+    fs_toggle();
+  }
+  return 0;
+}
+
+static long fs_load(int ty, const uint8_t *nm, size_t nn, uint8_t *out, size_t max) {
+  uint8_t cmd[260];
+  long n = 0;
+  int st, c = -1;
+
+  if (nn + 3 > sizeof cmd)
+    return -1;
+  if (ty == 1571) {
+    c_write(0x6f, (const uint8_t *)"U0>M1", 5, 1);       /* 1571-Modus */
+    wait_us(20000);
+  }
+  cmd[0] = 'U'; cmd[1] = '0'; cmd[2] = 0x1f;
+  memcpy(cmd + 3, nm, nn);
+  iec_err = 0;
+  c_fast = 1;
+  c_write(0x6f, cmd, nn + 3, 1);
+  c_fast = 0;     /* nur dieses ATN; sonst antwortet das Laufwerk auch auf TALK schnell */
+  if (iec_err)
+    return -1;
+  iec_fs_rx_start();
+  c_off(IEC_CLK | IEC_DATA);
+  fs_toggle();
+  st = iec_fs_rx_get(3000000);
+  if (st == 2) {                          /* Datei fehlt */
+    n = 0;
+    goto done;
+  }
+  if (st < 0 || (st > 2 && st != 0x1f)) {
+    ar_why = "Burst: Status";
+    ar_ws = st;
+    n = -1;
+    goto done;
+  }
+  if (st == 0x1f) {
+    fs_toggle();
+    c = iec_fs_rx_get(200000);
+  }
+  fs_toggle();
+  if (fs_bytes(out, &n, max, 2) < 0) {    /* Ladeadresse */
+    n = -1;
+    goto done;
+  }
+  if (c >= 0) {                           /* einziger Block */
+    if (fs_bytes(out, &n, max, c) < 0)
+      n = -1;
+    goto done;
+  }
+  if (fs_bytes(out, &n, max, 252) < 0) {
+    n = -1;
+    goto done;
+  }
+  for (;;) {
+    st = iec_fs_rx_get(3000000);
+    if (st < 0) {
+      n = -1;
+      break;
+    }
+    if (st < 2) {
+      fs_toggle();
+      if (fs_bytes(out, &n, max, 254) < 0) {
+        n = -1;
+        break;
+      }
+      continue;
+    }
+    if (st != 0x1f) {
+      ar_why = "Burst: Status";
+      ar_ws = st;
+      n = -1;
+      break;
+    }
+    fs_toggle();
+    c = iec_fs_rx_get(200000);
+    fs_toggle();
+    if (c < 0 || fs_bytes(out, &n, max, c) < 0)
+      n = -1;
+    break;
+  }
+done:
+  iec_fs_rx_stop();
+  c_off(IEC_CLK);
+  wait_us(1000);
+  return n;
+}
+
 /* LOAD per Schnelllader; Anzahl Bytes, 0 = Datei fehlt, -1 = normal laden */
 static long ar_fastload(void) {
   uint64_t t0 = iec_now();
   uint32_t irq = irq_off();               /* Zeitfenster im us-Bereich */
   int ty = ar_detect();
   long n = -1;
-  if (ty == 1541 || ty == 1571) {
+  if (ty == 1571)
+    ar_mode71();
+  if (relay_force == 3) {
+    irq_restore(irq);
+    return -1;
+  }
+  if (relay_force == 2) {
+    ty = -ty;                             /* AR6 auslassen */
+    ar_why = "erzwungen";
+  } else if (ty == 1541 || ty == 1571) {
+    int m71 = 0;
     if (ty == 1571)
-      c_write(0x6f, (const uint8_t *)"U0>M0", 5, 1);   /* 1541-Modus */
+      m71 = ar_1571_prepare();
+    else
+      ar_1541_defaults();
     n = ar_loadfile(ar_name, ar_namelen, buf0, BUF0);
-    if (ty == 1571) {
+    if (ty == 1571 && !m71) {
       set(0);
       c_write(0x6f, (const uint8_t *)"U0>M1", 5, 1);   /* zurueck auf 1571 */
     }
+    ar_1541_defaults();
   } else if (ty == 1581) {
     n = ar_load1581(ar_name, ar_namelen, buf0, BUF0);
   }
-  irq_restore(irq);
   uint64_t dt = (iec_now() - t0) / iec_cyc_per_us;
   if (n >= 0)
     printf("relay AR6 %d: %ld Bytes in %lu ms (%lu B/s), %u ohne Flanke\r\n", ty, n,
            (unsigned long)(dt / 1000), (unsigned long)(dt ? (uint64_t)n * 1000000 / dt : 0), ar_fallback);
   else
-    printf("relay AR6 %d: nicht moeglich (%s, Spur %d, %d), lade normal\r\n", ty, ar_why, ar_wtr, ar_ws);
+    printf("relay AR6 %d: nicht moeglich (%s, Spur %d, %d)\r\n", ty, ar_why, ar_wtr, ar_ws);
+  /* AR6 zuerst; geht es nicht (z. B. Datei auf der zweiten Seite einer
+     doppelseitigen 1571-Diskette), Burst; erst dann das Standardprotokoll */
+  if (ty < 0)
+    ty = -ty;
+  if (n < 0 && relay_force != 1 && (ty == 1571 || ty == 1581)) {
+    t0 = iec_now();
+    set(0);
+    n = fs_load(ty, ar_name, ar_namelen, buf0, BUF0);
+    dt = (iec_now() - t0) / iec_cyc_per_us;
+    if (n >= 0)
+      printf("relay Burst %d: %ld Bytes in %lu ms (%lu B/s)\r\n", ty, n,
+             (unsigned long)(dt / 1000), (unsigned long)(dt ? (uint64_t)n * 1000000 / dt : 0));
+    else
+      printf("relay Burst %d: nicht moeglich (%s, %d), lade normal\r\n", ty, ar_why, ar_ws);
+  }
+  irq_restore(irq);
   return n;
 }
 
@@ -923,18 +1197,31 @@ void relay_unlisten(void) {
 
 void relay_close(uint8_t sa) {
   printf("relay CLOSE %d\r\n", sa);
+  if (sa == 0 && load_on) {
+    load_on = false;
+    printf("relay LOAD fertig: %lu ms bis CLOSE\r\n",
+           (unsigned long)((iec_now() - load_t0) / iec_cyc_per_us / 1000));
+  }
   if (sa == 1 && ar_save) {
     ar_save = false;
     uint64_t t0 = iec_now();
     uint32_t irq = irq_off();
     ar_last_ty = 0;
     int e = ar_savefile(ar_name, ar_namelen, ar_sbuf, ar_slen);
-    if (ar_last_ty == 1571) {
+    int m71 = ar_patch == 0x8d;
+    ar_1541_defaults();
+    if (ar_last_ty == 1571 && !m71) {
       set(0);
       c_write(0x6f, (const uint8_t *)"U0>M1", 5, 1);   /* zurueck auf 1571 */
     }
     if (e < 0) {                          /* normal speichern */
       set(0);
+      printf("relay SAVE AR6 abgebrochen: %s (%d), Typ %d, Takt %s\r\n", ar_why, ar_ws,
+             ar_last_ty, m71 ? "1571" : "1541");
+      if (m71) {                          /* Takt wieder auf 2 MHz */
+        uint8_t mw[7] = { 'M', '-', 'W', 0x01, 0x18, 1, (uint8_t)(ar_1801 | 0x20) };
+        c_write(0x6f, mw, sizeof mw, 1);
+      }
       c_write(0xf1, ar_name, ar_namelen, 1);
       c_write(0x61, ar_sbuf, ar_slen, 1);
       c_close(1);
@@ -960,6 +1247,8 @@ void relay_prefetch(uint8_t sa) {
     return;
   if (sa == 0 && ar_pending) {
     ar_pending = false;
+    load_t0 = iec_now();                  /* Gesamtzeit bis CLOSE 0 (Messung) */
+    load_on = true;
     long n = ar_fastload();
     if (n >= 0) {
       clen[0] = (size_t)n;
