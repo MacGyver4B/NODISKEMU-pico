@@ -935,6 +935,216 @@ static inline void irq_restore(uint32_t s) {
   __asm volatile ("msr primask, %0" :: "r" (s) : "memory");
 }
 
+/* ============ Verzeichnis-Cache (1541, 1570/1571) =========================
+   "$" (ohne Muster) liest die Spur 18 einmal ueber den AR6-Spurleser und baut
+   die Liste im Pico wie das DOS (lstdir/getnam/newdir/msgfre, 1541 DOS 05):
+   27-Byte-Zeilen, Kopfzeile und BLOCKS FREE mit 25 Bytes. Danach kommt "$"
+   aus dem Cache, bis:
+   - das DOS einen Diskettenwechsel gemerkt hat (wpsw, $1C, je 1 M-R), oder
+   - etwas an das DOS durchgereicht wurde (Befehl, OPEN, Schreiben, SAVE):
+     es koennte die Diskette veraendern oder beim eigenen Initialisieren
+     wpsw loeschen.
+   Vor dem Einlesen ein I0, damit das DOS selbst neu initialisiert (und wpsw
+   loescht); wpsw selbst setzt die Firmware nie zurueck. */
+static uint8_t dir_buf[8192];
+static size_t dir_len;
+static bool dir_valid, dir_pending;
+static int dir_ty;
+
+static bool dir_plain(const uint8_t *nm, size_t nn) {
+  return (nn == 1 && nm[0] == '$') || (nn == 2 && nm[0] == '$' && nm[1] == '0');
+}
+
+static int dir_wps(void) {               /* 1 = Wechsel gemerkt, -1 = Fehler */
+  static const uint8_t mr[] = { 'M', '-', 'R', 0x1c, 0x00, 1 };
+  uint8_t v = 0;
+  int eoi = 0;
+  set(0);
+  c_write(0x6f, mr, sizeof mr, 1);
+  size_t n = c_read_channel(15, &v, 1, &eoi);
+  cvalid[15] = false;
+  return n != 1 ? -1 : v != 0;
+}
+
+static const char dir_t0[] = "DSPUR", dir_t1[] = "EERSE", dir_t2[] = "LQGRL";
+
+static void dir_line(size_t *n, unsigned num, const uint8_t *nb, int len) {
+  uint8_t *o = dir_buf + *n;
+  o[0] = 1; o[1] = 1; o[2] = (uint8_t)num; o[3] = (uint8_t)(num >> 8);
+  memcpy(o + 4, nb, (size_t)len);
+  o[4 + len] = 0;
+  *n += (size_t)(5 + len);
+}
+
+static void dir_entry(size_t *n, const uint8_t *e) {   /* e = Typbyte */
+  uint8_t nb[36];
+  unsigned bl = e[28] | (e[29] << 8);
+  int x = 24;
+  memset(nb, ' ', sizeof nb);
+  if (e[29])
+    x = 22;
+  else {
+    if (e[28] >= 10) x--;
+    if (e[28] >= 100) x--;
+  }
+  int t = e[0] & 0x0f;
+  if (e[0] & 0x40)
+    nb[x + 1] = '<';
+  nb[x--] = t < 5 ? dir_t2[t] : '?';
+  nb[x--] = t < 5 ? dir_t1[t] : '?';
+  nb[x--] = t < 5 ? dir_t0[t] : '?';
+  x--;
+  if (!(e[0] & 0x80))
+    nb[x + 1] = '*';
+  nb[x--] = 0xa0;
+  for (int y = 18; y >= 3; y--)
+    nb[x--] = e[y];
+  nb[x] = '"';
+  while (++x < 0x20 && nb[x] != '"' && nb[x] != 0xa0)
+    ;
+  if (x < 0x20)
+    nb[x] = '"';
+  while (++x < 0x20)
+    nb[x] &= 0x7f;
+  dir_line(n, bl, nb, 27);
+}
+
+/* Liste aus BAM (18/0) und Verzeichnissektoren bauen */
+static void dir_build(const uint8_t *bam, uint8_t (*sec)[256], int ns, bool ds) {
+  uint8_t nb[27];
+  size_t n = 0;
+  dir_buf[n++] = 0x01; dir_buf[n++] = 0x04;
+  memset(nb, ' ', sizeof nb);
+  nb[0] = 0x12; nb[1] = '"';
+  for (int y = 22; y >= 0; y--) {
+    uint8_t c = bam[0x90 + y];
+    if (c == 0xa0)
+      c = y == 22 ? '1' : ' ';
+    nb[2 + y] = c;
+  }
+  nb[18] = '"'; nb[19] = ' ';
+  dir_line(&n, 0, nb, 25);
+  for (int i = 0; i < ns; i++)
+    for (int k = 0; k < 8; k++) {
+      const uint8_t *e = sec[i] + 32 * k + 2;
+      if (e[0] && n + 40 < sizeof dir_buf)
+        dir_entry(&n, e);
+    }
+  unsigned fr = 0;
+  for (int t = 1; t <= 35; t++)
+    if (t != 18)
+      fr += bam[4 * t];
+  if (ds)
+    for (int t = 36; t <= 70; t++)
+      if (t != 53)
+        fr += bam[0xdd + t - 36];
+  memset(nb, ' ', sizeof nb);
+  memcpy(nb, "BLOCKS FREE.", 12);
+  dir_line(&n, fr, nb, 25);
+  dir_buf[n++] = 0;
+  dir_buf[n++] = 0;
+  dir_len = n;
+}
+
+static uint8_t dir_sec[18][256];
+static uint8_t dir_bam[256];
+
+/* wpsw gesetzt: Wechsel oder nur AR6 (dessen Laufwerkscode setzt wpsw selbst,
+   damit das DOS nach ihm neu initialisiert). I0 laesst das DOS die BAM neu
+   lesen und loescht wpsw; gleiche BAM (Name, ID, Belegung) = gleiche
+   Diskette. true = Cache gilt weiter. */
+static bool dir_same_disk(void) {
+  static const uint8_t mr[] = { 'M', '-', 'R', 0x00, 0x07, 0xa7 };
+  uint8_t b[0xa7];
+  int eoi = 0;
+  set(0);
+  c_write(0x6f, (const uint8_t *)"I0", 2, 1);
+  ar_errchan();
+  cvalid[15] = false;
+  if (clen[15] < 2 || bufn[15][0] != '0' || bufn[15][1] != '0')
+    return false;
+  c_write(0x6f, mr, sizeof mr, 1);
+  size_t n = c_read_channel(15, b, sizeof b, &eoi);
+  cvalid[15] = false;
+  return n == sizeof b && !memcmp(b, dir_bam, sizeof b);
+}
+
+/* Spur 18 ueber AR6 lesen; 0 = Cache gefuellt, -1 = nicht moeglich */
+static int dir_read(void) {
+  uint8_t bam[256];
+  int ns = 0, m71 = 0, ok = -1;
+  int ty = ar_detect();
+  if (ty != 1541 && ty != 1571)
+    return -1;
+  if (ty == 1571)
+    ar_mode71();
+  set(0);
+  c_write(0x6f, (const uint8_t *)"I0", 2, 1);
+  ar_errchan();                         /* warten, bis das DOS fertig ist */
+  cvalid[15] = false;
+  if (ty == 1571)
+    m71 = ar_1571_prepare();
+  else
+    ar_1541_defaults();
+  ar_cache_clear();
+  if (ar_upload_x(0x94cc, 2, 0x0331) >= 0) {
+    const uint8_t *sec = ar_sector(18, 0);
+    if (sec) {
+      memcpy(bam, sec, 256);
+      int tr = bam[0], s = bam[1];
+      ok = 0;
+      while (tr == 18 && ns < 18) {
+        if (!(sec = ar_sector(tr, s))) { ok = -1; break; }
+        memcpy(dir_sec[ns++], sec, 256);
+        tr = sec[0]; s = sec[1];
+      }
+    }
+    ar_exit(0);
+  }
+  if (ty == 1571 && !m71) {
+    set(0);
+    c_write(0x6f, (const uint8_t *)"U0>M1", 5, 1);
+  }
+  ar_1541_defaults();
+  if (ok < 0)
+    return -1;
+  memcpy(dir_bam, bam, 256);
+  dir_build(bam, dir_sec, ns, ty == 1571 && m71 && (bam[3] & 0x80));
+  dir_ty = ty;
+  dir_valid = true;
+  return 0;
+}
+
+/* "$" bereitstellen: aus dem Cache oder neu einlesen; -1 = normal laden */
+static long dir_load(uint8_t *out, size_t max) {
+  uint64_t t0 = iec_now();
+  const char *how = "Cache";
+  uint32_t irq = irq_off();
+  if (dir_valid && dir_wps() != 0) {
+    how = "Cache, BAM geprueft";
+    if (!dir_same_disk()) {
+      dir_valid = false;
+      printf("relay DIR: andere Diskette\r\n");
+    }
+  }
+  if (!dir_valid) {
+    how = "Spur 18";
+    if (dir_read() < 0) {
+      irq_restore(irq);
+      printf("relay DIR: nicht moeglich (%s)\r\n", ar_why);
+      return -1;
+    }
+  }
+  irq_restore(irq);
+  if (dir_len > max)
+    return -1;
+  memcpy(out, dir_buf, dir_len);
+  printf("relay DIR %d aus %s: %u Bytes in %lu ms\r\n", dir_ty, how, (unsigned)dir_len,
+         (unsigned long)((iec_now() - t0) / iec_cyc_per_us / 1000));
+  return (long)dir_len;
+}
+
+
 /* ============ Burst-Fastload (1571 im 1571-Modus, 1581) ===================
    Nach dem Testprogramm relay.c (VICE-LRE-SIMLINK, fs_load) bzw. dem
    C128-Kernal $F3EE: "U0" + $1F + Name auf Kanal 15 (mit $FF vor dem ATN),
@@ -1118,6 +1328,8 @@ void relay_init(void) {
 /* Laufwerk am IEC-Bus vorhanden? Kurzer LISTEN/UNLISTEN; ein "ja" gilt
    1 s (byteweises Lesen), ein "nein" wird bei jedem Zugriff neu geprueft,
    damit ein spaeter eingeschaltetes Laufwerk sofort erkannt wird. */
+static bool mode_checked;                /* 1570/1571 schon auf 1571-Modus geprueft */
+
 bool relay_present(void) {
   static uint64_t until;
   uint64_t now = iec_now();
@@ -1125,6 +1337,7 @@ bool relay_present(void) {
     return true;
   if (c_atn((uint8_t)(0x20 + relay_iec_unit), -1) < 0) {
     until = 0;
+    mode_checked = false;               /* aus: nach dem Einschalten neu pruefen */
     return false;
   }
   c_atn_end();
@@ -1167,19 +1380,32 @@ void relay_rx(uint8_t b) {
 }
 
 void relay_unlisten(void) {
-  if (opening == 0 && ar_ok && namelen && name[0] != '$') {
+  if (!mode_checked && opening >= 0) {  /* erster Zugriff: 1570/1571 auf 1571 */
+    mode_checked = true;
+    if (ar_detect() == 1571)
+      ar_mode71();
+  }
+  if (opening == 0 && ar_ok && relay_force != 3 && dir_plain(name, namelen)) {
+    dir_pending = true;
+    load_t0 = iec_now();
+    load_on = true;
+    cvalid[0] = cvalid[15] = false;
+    opening = -1;
+  } else if (opening == 0 && ar_ok && namelen && name[0] != '$') {
     memcpy(ar_name, name, namelen);
     ar_namelen = namelen;
     ar_pending = true;
     cvalid[0] = cvalid[15] = false;
     opening = -1;
   } else if (opening == 1 && ar_ok && namelen) {
+    dir_valid = false;
     memcpy(ar_name, name, namelen);
     ar_namelen = namelen;
     ar_save = true;
     ar_slen = 0;
     opening = -1;
   } else if (opening >= 0) {
+    dir_valid = false;                  /* DOS bekommt etwas: Cache verwerfen */
     printf("relay OPEN %d (%u Zeichen)\r\n", opening, (unsigned)namelen);
     c_write(0xf0 | opening, name, namelen, 1);
     cvalid[opening] = false;
@@ -1187,6 +1413,7 @@ void relay_unlisten(void) {
       cvalid[15] = false;               /* OPEN mit Namen setzt Fehlerkanal neu */
     opening = -1;
   } else if (wlen) {
+    dir_valid = false;
     iec_err = 0;
     c_write(0x60 | lsa, wbuf, wlen, 1);
     wlen = 0;
@@ -1245,6 +1472,20 @@ void relay_prefetch(uint8_t sa) {
     return;
   if (sa != 15 && cvalid[sa] && ceof[sa])
     return;
+  if (sa == 0 && dir_pending) {
+    dir_pending = false;
+    long n = dir_load(buf0, BUF0);
+    if (n >= 0) {
+      clen[0] = (size_t)n;
+      cpos[0] = 0;
+      cvalid[0] = ceof[0] = true;
+      cvalid[15] = false;
+      return;
+    }
+    dir_valid = false;
+    set(0);                               /* gescheitert: normal oeffnen */
+    c_write(0xf0, name, namelen, 1);
+  }
   if (sa == 0 && ar_pending) {
     ar_pending = false;
     load_t0 = iec_now();                  /* Gesamtzeit bis CLOSE 0 (Messung) */
@@ -1257,6 +1498,7 @@ void relay_prefetch(uint8_t sa) {
       cvalid[15] = false;
       return;
     }
+    dir_valid = false;
     set(0);                               /* gescheitert: normal oeffnen */
     c_write(0xf0, ar_name, ar_namelen, 1);
   }
