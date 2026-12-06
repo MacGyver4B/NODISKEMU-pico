@@ -1464,7 +1464,8 @@ void ieee_mainloop(void) {
     handle_card_changes();
     imgcache_background();
     prt_tick();
-    rtc_poll();
+    rtc_poll(!ieee488_ATN() || ieee488_ListenActive ||
+             ieee488_TalkingDevice || (led_state & LED_BUSY));
     handle_lcd();
     if (handle_buttons()) break; // switch to IEC bus?
   }

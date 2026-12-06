@@ -34,6 +34,7 @@
 #define RTC_H
 
 #include "time.h"
+#include <stdbool.h>
 #include "timer.h"
 
 /* Maximum supported year, expressed as years since 1900. */
@@ -61,12 +62,23 @@ void set_rtc(struct tm *time);
 
 /* From the main loops: an RTC that is there but not yet valid (stopped
    oscillator flag, e.g. a ChronoDot stand-in that waits for NTP) is
-   checked again every 10 seconds until its time is valid. */
-static inline void rtc_poll(void) {
+   checked again every 10 seconds until its time is valid - but only
+   while the bus is idle: busy is true while a listener or talker is
+   active, ATN is low or a file is open. The check waits until the bus
+   has been idle for 2 seconds, so it never runs between the parts of
+   one bus transaction. Without any RTC nothing is checked. */
+static inline void rtc_poll(bool busy) {
   static tick_t next;
-  if (rtc_state == RTC_INVALID && time_after(getticks(), next)) {
-    next = getticks() + MS_TO_TICKS(10000);
+  if (rtc_state != RTC_INVALID)
+    return;
+  if (busy) {
+    if (time_after(getticks() + MS_TO_TICKS(2000), next))
+      next = getticks() + MS_TO_TICKS(2000);
+    return;
+  }
+  if (time_after(getticks(), next)) {
     rtc_init();
+    next = getticks() + MS_TO_TICKS(10000);
   }
 }
 
@@ -75,7 +87,7 @@ static inline void rtc_poll(void) {
 #  define rtc_state RTC_NOT_FOUND
 
 #  define rtc_init()    do {} while(0)
-#  define rtc_poll()    do {} while(0)
+#  define rtc_poll(b)   do {} while(0)
 
 # endif // HAVE_RTC
 
