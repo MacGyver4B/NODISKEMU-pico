@@ -1173,7 +1173,16 @@ void handle_ieee488(void) {
       }
     }
 
-    ieee488_SetNRFD(1);                   // Say ready for data
+    // Release NRFD only if no new ATN cycle has begun since NDAC was pulled
+    // above. The ATN interrupt pulls NRFD and releases NDAC; releasing NRFD
+    // after it would leave both lines high, and the kernal, which checks
+    // them 10 us after ATN, reports ?DEVICE NOT PRESENT. This happened when
+    // the PET ended a TALK (BASIC 4 DIRECTORY) and sent ATN just as the talk
+    // loop returned here. A new cycle is picked up by the DAV wait below.
+    ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
+      if (!ieee488_ATN_received)
+        ieee488_SetNRFD(1);               // Say ready for data
+    }
     if (ieee488_TE75160 != TE_LISTEN) ieee488_DataListen();
 
     timeout = getticks() + IEEE_CMD_TIMEOUT_TICKS;
