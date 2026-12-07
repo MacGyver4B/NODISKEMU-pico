@@ -33,25 +33,23 @@
 #define MD_NO_SLOT       0xff
 #define MD_NO_DEVICE     0xff
 
-/* Name of the configuration file in the root directory of the card.
-   PETSD2.CFG on the AVR and the Pico builds of this firmware: it holds
-   options of its own, so it is kept apart from upstream's NODISKEMU.CFG
-   (1.3.1) and the PETSD.CFG of 1.3.0. A build can set another name with
-   CONFIG_MD_CONFIG_FILE / CONFIG_MD_TEMP_FILE. */
+/* Name of the configuration file in the root directory of the card,
+   NODISKEMU.CFG as in 1.3.1 (1.3.0 read PETSD.CFG). A build can set
+   another name with CONFIG_MD_CONFIG_FILE / CONFIG_MD_TEMP_FILE. */
 #ifdef CONFIG_MD_CONFIG_FILE
 #  define MD_CONFIG_FILE CONFIG_MD_CONFIG_FILE
 #else
-#  define MD_CONFIG_FILE "PETSD2.CFG"
+#  define MD_CONFIG_FILE "NODISKEMU.CFG"
 #endif
 #ifdef CONFIG_MD_TEMP_FILE
 #  define MD_TEMP_FILE   CONFIG_MD_TEMP_FILE   /* used while rewriting it */
 #else
-#  define MD_TEMP_FILE   "PETSD2.TMP"
+#  define MD_TEMP_FILE   "NODISKEMU.TMP"
 #endif
 
 typedef struct {
   uint8_t address;            /* bus address, 0 = entry unused       */
-  uint8_t file_address;       /* address as written in PETSD2.CFG     */
+  uint8_t file_address;       /* address as written in NODISKEMU.CFG     */
   uint8_t slot[MD_DRIVES];    /* partition[] index per drive or NO_SLOT */
   uint8_t err_code;           /* saved error channel state while the */
   uint8_t err_track;          /*   device is not addressed            */
@@ -83,10 +81,10 @@ void md_select(uint8_t idx);
 /* Returns 0 if successful, 1 if the address is invalid or in use       */
 uint8_t md_set_address(uint8_t addr);
 
-/* XW: store an address change of the current device in PETSD2.CFG */
+/* XW: store an address change of the current device in NODISKEMU.CFG */
 void md_store_address(void);
 
-/* ---- editing PETSD2.CFG (drives menu, XW) ---- */
+/* ---- editing NODISKEMU.CFG (drives menu, XW) ---- */
 
 #define MD_PATH_MAX      128   /* path storage per drive line incl. 0 */
 #define MD_PATH_LIMIT    112   /* longest path that fits a line:     */
@@ -106,12 +104,12 @@ typedef struct {
   uint8_t *path;         /* ASCII path, needed for new and MDE_NEWPATH */
 } md_edit_t;
 
-/* Read the drive lines of PETSD2.CFG into tab, whose path pointers must  */
+/* Read the drive lines of NODISKEMU.CFG into tab, whose path pointers must  */
 /* point to MD_PATH_MAX bytes each. Returns the number of lines read,    */
 /* *exists tells if the file exists. Uses the command buffer.           */
 uint8_t md_edit_load(md_edit_t *tab, uint8_t max, uint8_t *exists);
 
-/* Write PETSD2.CFG with the changes in tab via PETSD2.TMP.          */
+/* Write NODISKEMU.CFG with the changes in tab via NODISKEMU.TMP.          */
 /* Returns 0 if successful, otherwise the error channel is set.    */
 uint8_t md_edit_save(md_edit_t *tab, uint8_t count, uint8_t create);
 
@@ -128,7 +126,7 @@ uint8_t md_browse_select(void);
 #define MD_CUR_ADDRESS (md_active ? md_dev[md_cur].address : device_address)
 
 /* Return the partition index of drive 0/1 of the current device.     */
-/* A device without a drive 1 in PETSD2.CFG answers "1:" with drive 0, */
+/* A device without a drive 1 in NODISKEMU.CFG answers "1:" with drive 0, */
 /* as a single-drive petSD+ did: SuperPET software (Waterloo          */
 /* "disk/1.", Super-OS/9) asks for drive 1 and finds the disk of      */
 /* drive 0. md_is_dual() stays false, so "$" and loading without a    */

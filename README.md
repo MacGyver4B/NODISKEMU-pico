@@ -274,7 +274,7 @@ There are up to three ways to change the device address:
 1. U0 command (see there)
 2. Hardware (jumper or switches)
 3. LCD menu system
-4. PETSD2.CFG, see "Multiple drives" below
+4. NODISKEMU.CFG, see "Multiple drives" below
 
 Hardware jumpers are only read after power-on, a reset or power
 cycle is required to apply any changes.
@@ -360,13 +360,11 @@ one SD card. Each drive points to a directory or to a disk image.
 Without a configuration file nothing changes: the device behaves like a
 single drive at the address stored in the EEPROM.
 
-### PETSD2.CFG ###
+### NODISKEMU.CFG ###
 
-The drives are configured in the text file `PETSD2.CFG` in the root
-directory of the card, one line per drive. This firmware (petSD+ and
-petSD2) uses its own name because the file holds options of its own;
-upstream NODISKEMU 1.3.1 reads `NODISKEMU.CFG`, 1.3.0 read `PETSD.CFG`.
-When coming from one of these, rename the file (the lines work
+The drives are configured in the text file `NODISKEMU.CFG` in the root
+directory of the card, one line per drive. Version 1.3.0 read
+`PETSD.CFG`; when coming from it, rename the file (the lines work
 unchanged). The name can be changed in a build with
 `CONFIG_MD_CONFIG_FILE`.
 
@@ -433,7 +431,7 @@ read back with OPEN ...,S,R; the extension is hidden like .SEQ.
 
 ### Drive numbers ###
 
-With `PETSD2.CFG` active, the number in front of the colon is the drive
+With `NODISKEMU.CFG` active, the number in front of the colon is the drive
 number of the addressed device, not a partition number:
 
 | Command                 | Meaning                                   |
@@ -450,7 +448,7 @@ expected, e.g. `DIRECTORY D1,U8`, `DLOAD"NAME",D1,U8` or
 `COPY D0,"OLD" TO D1,"NEW",U8`. The `C` command copies between drive 0
 and drive 1 of the same device.
 
-Beyond CBM DOS, any drive of any address in PETSD2.CFG can be named as
+Beyond CBM DOS, any drive of any address in NODISKEMU.CFG can be named as
 `address.drive` in front of the colon, wherever a drive number is
 allowed: `C11.0:NEW=8.1:OLD` copies between two addresses without the
 computer, `LOAD"9.0:PROG",8`, `OPEN 2,8,2,"11.1:DATA,S,R"`, `S`, `R`,
@@ -462,17 +460,17 @@ reported on the channel of the address the command was sent to.
 `CD1:GAMES`, `CD1/GAMES/ACTION/`, `CD1//` (root of the card),
 `CD1:_` (left arrow, one level up). Without a number they work on drive 0. Each drive
 keeps its own current directory until the next card change or reset,
-`PETSD2.CFG` is not changed by `CD`.
+`NODISKEMU.CFG` is not changed by `CD`.
 
 ### Changing addresses ###
 
 - `U0>` and `M-W 119` change the address of the addressed device
   (both drives) until the next card change or reset. An address that is
   already taken or outside 4..30 is rejected with `30,SYNTAX ERROR`.
-- `XW` stores the settings in the EEPROM as before. With `PETSD2.CFG`
+- `XW` stores the settings in the EEPROM as before. With `NODISKEMU.CFG`
   active, it also writes the new address of the addressed device into
   the file. Only the address field of the lines of that device changes,
-  everything else stays as it is. The file is written to `PETSD2.TMP`
+  everything else stays as it is. The file is written to `NODISKEMU.TMP`
   first and then renamed.
 
 ### LCD menu ###
@@ -481,11 +479,11 @@ The main menu entry "Configure drives" replaces "Change device number".
 It lists all drives and allows to add and remove devices and drive 1,
 to change addresses and to choose a directory or disk image with a file
 browser, which writes long names in full. "Save and exit" writes
-`PETSD2.CFG` line by line, own comments and blank lines are kept.
-Without `PETSD2.CFG`, changing only the address
+`NODISKEMU.CFG` line by line, own comments and blank lines are kept.
+Without `NODISKEMU.CFG`, changing only the address
 stores it in the EEPROM as before and no file is created.
 
-With `PETSD2.CFG` active, "Browse files" first asks for the drive to
+With `NODISKEMU.CFG` active, "Browse files" first asks for the drive to
 browse.
 
 ### Card change ###
@@ -1172,7 +1170,7 @@ configuration was saved. You can think of this feature as
 changing the meaning of one specific setting of the jumpers
 to a different address if this sounds logical enough to you.
 
-With a PETSD2.CFG active, XW also writes the new address of the
+With a NODISKEMU.CFG active, XW also writes the new address of the
 addressed device into that file, see "Multiple drives".
 
 The "hardware overrides software overrides hardware" priority

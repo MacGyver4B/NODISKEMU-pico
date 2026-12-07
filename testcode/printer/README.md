@@ -1,6 +1,6 @@
 Printer emulation (printer.c), petsdsim/xpet and psd2sim, device 11 + printer 4.
 
-Card: PETSD2.CFG `11:0 = /` and `4 = printer:/PRINT`, directory /PRINT,
+Card: NODISKEMU.CFG `11:0 = /` and `4 = printer:/PRINT`, directory /PRINT,
 pt.prg (petcat of pt.bas). The program ends with "#end <e> <c>" in the
 status line: e = error of a write to device 11, c = third byte of
 PRINT002.PRT read back as SEQ through device 11 (78 = "N").

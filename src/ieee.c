@@ -1258,7 +1258,7 @@ void handle_ieee488(void) {
 
 #ifdef CONFIG_IEC_RELAY
     /* the IEC relay answers at its address only while no drive of
-       PETSD2.CFG uses it; a configured device there takes precedence */
+       NODISKEMU.CFG uses it; a configured device there takes precedence */
     bool relay_dev = (cmd3 == IEEE_LISTEN || cmd3 == IEEE_TALK) &&
                      Device == relay_ieee_unit && md_find(Device) == MD_NO_DEVICE;
     if (cmd == IEEE_UNLISTEN && relay_role == RL_LISTEN) {

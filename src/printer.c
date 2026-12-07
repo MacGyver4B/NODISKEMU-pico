@@ -18,7 +18,7 @@
 
    printer.c: printer emulation, print jobs as files on the card
 
-   A line "4 = printer:/PRINT" in PETSD2.CFG makes address 4 a printer.
+   A line "4 = printer:/PRINT" in NODISKEMU.CFG makes address 4 a printer.
    Everything sent to it goes into files in that directory, named after
    the date and time when a clock is fitted (20261202-193305.PRT), else
    PRINT001.PRT, PRINT002.PRT, ... A new file starts with an OPEN with a

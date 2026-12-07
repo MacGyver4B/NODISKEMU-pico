@@ -10,5 +10,5 @@ read gives its data ("Case" finds "case", FAT matching ignores case,
 so its write gives 63 as for an existing file).
 
 testcode/rel/ct.bas: REL copy between drive 0 (card) and drive 1 (D81)
-with PETSD2.CFG `11:0 = /` and `11:1 = /r81.d81`; all four directions
+with NODISKEMU.CFG `11:0 = /` and `11:1 = /r81.d81`; all four directions
 give 60 correct records with XE2 and with XE0.

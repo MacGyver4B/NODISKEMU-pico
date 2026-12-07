@@ -104,7 +104,7 @@ static uint8_t tolower_pet(uint8_t c) {
  * In multi-drive mode the number is the CBM drive number (0 or 1) of
  * the current device instead and md_drive_given tells if a number was
  * present at all; "device.drive" (11.0, 8.1) names a drive of any device
- * from PETSD2.CFG. An invalid drive returns a value >= max_part.
+ * from NODISKEMU.CFG. An invalid drive returns a value >= max_part.
  */
 uint8_t parse_partition(uint8_t **buf) {
   uint8_t part=0;

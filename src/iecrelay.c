@@ -27,7 +27,7 @@
 #define CHUNK 254
 #define BUF0  65536             /* Kanal 0 (LOAD) ganz, fuer Schnelllader */
 
-uint8_t relay_ieee_unit = 9;    /* Adresse am IEEE-Bus, solange PETSD2.CFG sie nicht belegt */
+uint8_t relay_ieee_unit = 9;    /* Adresse am IEEE-Bus, solange NODISKEMU.CFG sie nicht belegt */
 uint8_t relay_iec_unit  = 8;    /* Laufwerk am IEC-Bus */
 
 static uint8_t pull;            /* eigene IEC-Leitungen (gesetzt = low) */

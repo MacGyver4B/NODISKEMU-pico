@@ -18,7 +18,7 @@
 
    multidrive.c: Multi-drive support
 
-   The configuration file PETSD2.CFG in the root directory of the card
+   The configuration file NODISKEMU.CFG in the root directory of the card
    assigns a directory or disk image to each drive, one per line:
 
      # comment
@@ -440,7 +440,7 @@ static uint8_t read_line(FIL *fh, uint32_t *pos) {
 }
 
 /**
- * md_edit_load - read the drive lines of PETSD2.CFG for editing
+ * md_edit_load - read the drive lines of NODISKEMU.CFG for editing
  * @tab   : table to fill, path pointers set by the caller
  * @max   : number of entries in tab
  * @exists: set to 1 if the file exists
@@ -535,7 +535,7 @@ static const PROGMEM uint8_t cfg_header[] =
   "\r\n";
 
 /**
- * md_edit_save - write PETSD2.CFG with changes, line by line
+ * md_edit_save - write NODISKEMU.CFG with changes, line by line
  * @tab   : changed drive lines
  * @count : number of entries in tab
  * @create: create the file if it does not exist
@@ -543,8 +543,8 @@ static const PROGMEM uint8_t cfg_header[] =
  * Lines of entries with a file address get the new address, are
  * written anew (MDE_NEWPATH) or dropped (MDE_REMOVED). Entries without
  * a file address are appended. Comments, blank lines and all other
- * lines stay as they are. The new contents go to PETSD2.TMP first,
- * which replaces PETSD2.CFG at the end, so a card pulled in between
+ * lines stay as they are. The new contents go to NODISKEMU.TMP first,
+ * which replaces NODISKEMU.CFG at the end, so a card pulled in between
  * leaves the old file intact. Returns 0 if successful, otherwise the
  * error channel is set.
  */
@@ -675,7 +675,7 @@ uint8_t md_edit_save(md_edit_t *tab, uint8_t count, uint8_t create) {
  * md_store_address - store an address change of the current device
  *
  * Called by XW. If U0> or M-W 119 changed the address of the addressed
- * device, the drive lines of that device in PETSD2.CFG get the new
+ * device, the drive lines of that device in NODISKEMU.CFG get the new
  * address. Other devices are not touched. If another device still has
  * the new address in the file, nothing is written (30 SYNTAX ERROR),
  * as both would become one device at the next start.
