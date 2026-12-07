@@ -260,7 +260,8 @@ special characters. These forbidden characters are:
 
 Furthermore, neither space nor the full stop ('.') are not allowed as first
 or last character of a filename. If a filename contains any illegal
-characters, the creation of X00 files is forced even if XE mode 0 is set.
+characters, they are written as `{$xx}` with their PETSCII code unless an
+x00 file is written, see "XEnum" below.
 
 
 Changing the Device Address
@@ -508,9 +509,9 @@ FAT file name. Renaming them only changes the internal name. The XE
 command defines if x00 extensions are used when writing files, by
 default NODISKEMU doesn't create x00 container files.
 
-The creation of x00 files is forced if the filename contains
-characters that would be illegal for FAT filenames. Spaces and dots are only
-allowed within the filename but not as the first or last character.
+Without x00, characters that would be illegal for FAT filenames are
+written as `{$xx}` (see "XEnum"). An x00 file is written anyway when the
+FAT name of a new file exists already (FAT does not tell A from a).
 
 Parsing of x00 files is always enabled even when writing them is not.
 
@@ -544,9 +545,9 @@ REL files
 
 REL files work in disk images (side sectors, super side sector on
 D81/D82, see the DOS rules in d64ops.c; D67 has none) and on FAT. On FAT
-they are R00 files (default, the record length in the x00 header) or,
-without x00, `name[rsNN].rel` with the record length in the name and the
-records without any header (the same as CIT writes them). Like the
+they are `name[rsNN].rel` (default) with the record length in the name
+and the records without any header (the same as CIT writes them), or R00
+files with the record length in the x00 header (XE1, XE2). Like the
 drives, a new or grown file is filled with empty records ($FF) up to the
 end of its last 254 byte block. Old files `NAME.REL` with the record
 length in their first byte can still be read.
@@ -1018,17 +1019,19 @@ files on FAT are written with an x00 header and extension or not.
 Possible values for num are:
 
 
-        0: Never write x00 format files (SEQ/USR/REL with extension)
+        0: Never write x00 format files (SEQ/USR/REL with extension, default)
         1: Write x00 format files for SEQ/USR/REL, but not for PRG
-        2: Always write x00 format files (default)
+        2: Always write x00 format files
         3: Use SEQ/USR/REL file extensions, no x00 header
         4: Same as 3, but also for PRG
 
 If you set mode 3 or 4, extension hiding is automatically enabled.
 This setting can be saved in the EEPROM using XW, the default
-value is 2 with extension hiding (XE+): an x00 file keeps the full CBM
-name, its type and the record length. A setting already stored in the
-EEPROM stays.
+value is 0 with extension hiding (XE+): a PRG file keeps its plain name,
+SEQ, USR and REL files get their type in the FAT name and show up with
+that type. An x00 file (mode 2) keeps the full CBM name, its type and the
+record length in its header. A setting already stored in the EEPROM
+stays.
 
 Without x00 (modes 0, 3, 4 and PRG in mode 1) the CBM name is written as
 a FAT name: unshifted letters as a-z, shifted ones as A-Z, every
@@ -1055,7 +1058,9 @@ and the file type changed to the type specified by the file
 extension - e.g. APPLICATION.PRG will become a PRG file named
 "APPLICATION", "README.SEQ" will become a SEQ file named "README".
 This flag can be saved in the EEPROM using XW, the default
-value is disabled (-).
+value is enabled (+); up to version 1.3.1 it was disabled. With it
+disabled, a SEQ file written in mode 0 as NAME.SEQ shows up as a PRG
+file named "NAME.SEQ".
 
 
 ### XInum ###

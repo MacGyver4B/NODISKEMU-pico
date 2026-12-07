@@ -103,7 +103,7 @@ void read_configuration(void) {
   /* Set default values */
   globalflags         |= POSTMATCH |           /* Post-* matching enabled */
                          EXTENSION_HIDING;     /* .PRG/.SEQ/... hidden     */
-  file_extension_mode  = 2;                    /* Always x00 (as CIT)      */
+  file_extension_mode  = 0;                    /* No x00, type as suffix   */
   set_drive_config(get_default_driveconfig()); /* Set the default drive configuration */
   memset(rom_filename, 0, sizeof(rom_filename));
 

@@ -468,11 +468,11 @@ static uint8_t take_rs_tag(uint8_t *name) {
  * @recordlen: record length of a REL file
  * @force_x00: write an x00 file whatever the mode (name collision)
  *
- * x00 (PC64) files in mode 2 (the default), in mode 1 for all but PRG and
- * when forced. Otherwise the name is encoded with {$xx} and gets its type
- * as extension: .SEQ/.USR (modes 0, 3, 4), .PRG (mode 4), REL always as
- * name[rsNN].rel (the record length is in the name, the data follow
- * without header, as CIT writes it). Disk images and CRTs stay raw.
+ * x00 (PC64) files in mode 2, in mode 1 for all but PRG and when forced.
+ * Otherwise the name is encoded with {$xx} and gets its type as
+ * extension: .SEQ/.USR (modes 0 = default, 3, 4), .PRG (mode 4), REL
+ * always as name[rsNN].rel (the record length is in the name, the data
+ * follow without header, as CIT writes it). Disk images and CRTs stay raw.
  * Returns a pointer to the last character of the x00 extension or NULL.
  */
 static uint8_t* build_name(uint8_t *name, uint8_t type, uint8_t recordlen,
