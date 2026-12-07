@@ -30,9 +30,6 @@
 
 CONFIG_ARCH=avr
 CONFIG_HARDWARE_NAME=petSD+
-# name in the version message: PETSD2A V1.3.1 (petSD+ firmware of the
-# NODISKEMU-pico tree; without this line "NODISKEMU V1.3.1")
-CONFIG_PRODUCT_NAME=PETSD2A
 CONFIG_HARDWARE_VARIANT=9
 CONFIG_MCU=atmega1284p
 CONFIG_LINKER_RELAX=y
