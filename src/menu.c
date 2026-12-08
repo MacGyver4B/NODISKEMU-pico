@@ -300,6 +300,19 @@ void lcd_note_track(uint8_t part, uint8_t track, uint8_t sector) {
   }
 }
 
+/* Called when a directory of a FAT drive is read: DIRECTORY, finding a
+   file for LOAD or OPEN, CD, the file browser. The line shows the drive
+   used last, a FAT drive as well as an image (lcd_note_track). */
+void lcd_note_drive(uint8_t part) {
+  uint8_t i = md_active ? md_cur : 0;
+  if (i >= MD_MAX_DEVICES) return;
+  uint8_t drive = md_active ? md_slot_drive(part) : part;
+  if (lcd_dev_drive[i] != drive) {
+    lcd_dev_drive[i] = drive;
+    lcd_dev_dirty = true;
+  }
+}
+
 #ifdef CONFIG_XIMG
 /* X-IMG data phase: progress in the line of the floppy (dev 0 = none) */
 static uint8_t lcd_xi_dev, lcd_xi_track, lcd_xi_last;
@@ -744,6 +757,7 @@ void lcd_ximg_progress(uint8_t dev, char dir, uint8_t track, uint8_t last) {
 }
 #  endif
 void lcd_note_track(uint8_t part, uint8_t track, uint8_t sector) { (void)part; (void)track; (void)sector; }
+void lcd_note_drive(uint8_t part) { (void)part; }
 void lcd_note_file(const uint8_t *name) { (void)name; }
 void lcd_sniffed(uint8_t dev, bool talk, uint8_t sa, bool open, const uint8_t *buf, uint8_t n) {
   (void)dev; (void)talk; (void)sa; (void)open; (void)buf; (void)n;

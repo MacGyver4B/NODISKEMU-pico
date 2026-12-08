@@ -1115,6 +1115,7 @@ void fat_open_rel(path_t *path, cbmdirent_t *dent, buffer_t *buf, uint8_t length
 uint8_t fat_opendir(dh_t *dh, path_t *path) {
   FRESULT res;
 
+  lcd_note_drive(path->part);           // device view: this drive was used
   res = l_opendir(part_fatfs(path->part), path->dir.fat, &dh->dir.fat);
   dh->part = path->part;
   if (res != FR_OK) {

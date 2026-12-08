@@ -50,6 +50,7 @@ void lcd_refresh(void);
 void lcd_update_device_addr(void);
 void lcd_mark_selected(uint8_t addr);
 void lcd_note_track(uint8_t part, uint8_t track, uint8_t sector);
+void lcd_note_drive(uint8_t part);
 #ifdef CONFIG_XIMG
 void lcd_ximg_progress(uint8_t dev, char dir, uint8_t track, uint8_t last);
 #endif
@@ -79,6 +80,7 @@ static inline void lcd_refresh(void) {}
 static inline void lcd_update_device_addr(void) {}
 static inline void lcd_mark_selected(uint8_t addr) { (void)addr; }
 static inline void lcd_note_track(uint8_t part, uint8_t track, uint8_t sector) { (void)part; (void)track; (void)sector; }
+static inline void lcd_note_drive(uint8_t part) { (void)part; }
 #ifdef CONFIG_XIMG
 static inline void lcd_ximg_progress(uint8_t dev, char dir, uint8_t track, uint8_t last) { (void)dev; (void)dir; (void)track; (void)last; }
 #endif
