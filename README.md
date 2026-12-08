@@ -240,8 +240,13 @@ by RETURN and you'll get always the current disk status.
 Long File Names
 ---------------
 Long file names (i.e names not within the 8.3 limits) are supported on
-FAT, but for compatibility reasons the 8.3 name is used if the long
-name exceeds 16 characters. If you use anything but ASCII characters
+FAT. A name longer than 16 characters is shortened for the Commodore:
+it keeps its beginning, a `~` (shown as pi on the PET), the last four
+characters before the extension and the extension, e.g.
+`Waterloo2-Language-No6702-1.d64` is listed as `Waterlo~02-1.d64`. This
+shortened name can be used to open the file; swap lists use it, too.
+Up to version 1.3.1 the 8.3 short name (`WATERL~1.D64`) was used
+instead. If you use anything but ASCII characters
 on the PC or their PETSCII equivalents on the Commodore you may
 get strange characters on the other system because the LFN use
 Unicode characters on disk, but NODISKEMU parses only the low byte
@@ -414,7 +419,9 @@ directory must exist, otherwise the root directory is used. Like a real
 printer it only listens: there is no error channel.
 
 Print jobs are named after the date and time when a clock is fitted
-(20261202-193305.PRT), else PRINT001.PRT, PRINT002.PRT, ... A new file
+(20261202-193305.PRT), else PRINT001.PRT, PRINT002.PRT, ... A clock
+that reports an invalid time is checked again every 10 seconds, so
+jobs are named by date as soon as it becomes valid. A new file
 is started by an OPEN with a name (`OPEN4,4,0,"TITLE"`, the name is not
 printed) and by data after 30 seconds without any. An OPEN without a
 name and its CLOSE never reach the bus, so everything else, also after a
@@ -495,6 +502,16 @@ the new card is discarded.
 
 ### Limitations ###
 
+- All drives share the FAT file system on the card, and the firmware
+  does not check whether a file or directory is in use by another
+  drive. Do not write to the same disk image from two drives (each
+  drive keeps its own copy of the BAM, blocks can be allocated twice).
+  Do not scratch, replace (`@:`) or format (`N`) a disk image that
+  another drive has mounted, and do not remove (`RD`) a directory that
+  another drive uses: this can damage other files and the file system
+  of the whole card.
+- The status display shows addresses 8 to 11 only, see "Status
+  display".
 - Fast loaders (IEC only) are untested with more than one drive.
 - The disk swap list (`XS`, `AUTOSWAP.LST`, swap buttons) is currently
   disabled in the firmware, with or without multiple drives.
@@ -553,6 +570,19 @@ end of its last 254 byte block. Old files `NAME.REL` with the record
 length in their first byte can still be read.
 
 
+X-IMG disk imager
+-----------------
+
+With `CONFIG_XIMG` (enabled in `config-petSD+`) a whole disk is copied
+between a CBM drive on the IEEE bus (4040, 8050, 8250, SFD-1001) and an
+image on the card (D64, D80, D82), in both directions; the hard disks
+D9060 and D9090 are backed up as D60/D90. The PET stays the
+bus controller and runs `tools/ximg/ximg4.prg`; the track data go from
+the floppy to the card directly. See `tools/ximg/README.md` (German) for
+the program and the `X-IMG:` commands. So far tested in VICE with true
+drive emulation only.
+
+
 Large buffers
 -------------
 
@@ -590,9 +620,58 @@ status screen, on both FAT and inside disk images. Selecting a directory or
 disk image enters it as usual. "Return to main menu" still returns to the
 main menu.
 
+Holding SELECT for about a second leaves the menu at once, from the file
+browser and from the main menu. On a directory or disk image it first
+enters it, as a short press does. A short press is acted on when the
+button is released, so it can be told apart from a long one. A directory
+chosen this way is used until the next card change or restart,
+`NODISKEMU.CFG` is not changed.
+
+Names are shown as the PET lists them: in capitals, or in mixed case for
+names with shifted letters (mixed-case names from a PC). Backslash, up
+arrow, left arrow and pi get their own characters, any other graphics
+character shows as a checkered block. Long names are shortened to 16
+characters as in the directory (see "Long File Names"); when a line stays
+highlighted for a second, the full name (up to 40 characters) scrolls
+through it.
+
 Holding PREV or NEXT accelerates navigation after two and four seconds,
 with repeat intervals of 150, 80 and 40 ms. Releasing the key or changing
 direction restarts the initial speed.
+
+
+Status display
+--------------
+
+On a 20x4 display the status screen shows the drives of addresses 8 to 11,
+one per line. The last column holds the bus name (IEEE or IEC) written
+vertically, the column before it a small mark for the kind of drive:
+
+        #08                I
+        #09                E
+        #10:1 T018 S00    4E
+        #11:0/ARBEIT      FE
+
+- `#10:1` is address and drive. The `#` turns into a bar while the
+  computer accesses that drive and stays for one second after the last
+  access, so it works as an activity light per drive.
+- The small mark in the second last column (drawn smaller than the
+  other characters) is F for a FAT directory, P for a DNP image, or the
+  last digit of the Commodore drive of a disk image: 4 for D64 (4040,
+  1541; also D41 and D67), 7 for D71 (1571), 0 for D80 (8050), 1 for
+  D81 (1581), 2 for D82 (8250). Addresses without a drive of this
+  device have no mark.
+- For a disk image the line shows track and sector, for a FAT drive the
+  directory. Long paths, the name of an open file and error texts scroll
+  through the line.
+- An address without a drive of this device is left to the IEEE bus. If
+  another drive answers there, the line shows what the computer does
+  with it: the bytes of its OPEN and of channel 15 are read along,
+  strictly passively.
+
+The view has room for four addresses only: drives at address 12 and above
+and the printer (see "Printer") work, but do not show up. Smaller
+displays keep the previous status screen.
 
 
 Diagnostics
