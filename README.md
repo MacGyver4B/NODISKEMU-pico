@@ -4,6 +4,8 @@ NODISKEMU
 SD/MMC to IEEE-488 interface/controller
 ---------------------------------------
 
+Deutsche Fassung: [LIESMICH.md](LIESMICH.md)
+
 Introduction
 ------------
 
@@ -46,12 +48,12 @@ and ever will be some differences compared to real floppy drives.
 
 Supported cards
 ---------------
-MMC, SD and SHDC cards (resp. microSD/microSDHC cards) are supported,
+MMC, SD and SDHC cards (resp. microSD/microSDHC cards) are supported,
 formatted with either FAT16 or FAT32.
 
 SDXC, microSDXC or ex-FAT won't work.
 
-If you card refuses to work, try to format it with SD Formatter 4.0,
+If your card refuses to work, try to format it with SD Formatter 4.0,
 freely available for Windows and Mac from
 https://www.sdcard.org/downloads/formatter_4/
 
@@ -76,7 +78,7 @@ from disk images.
 The original PET equipped with BASIC 1 is not compatible because of its
 hopelessly broken IEEE routines.
 
-There are known issues with printer interfaces by Ultra Eletronic or
+There are known issues with printer interfaces by Ultra Electronic or
 several clones of them, including mine.
 
 ### Untested ###
@@ -176,7 +178,7 @@ command or by sending it separately with the PRINT# command. An an example:
 ```
 OPEN1,11,15,"CD:DIRNAME":CLOSE1
 ```
-This opens the logical channel 1 on device 8 and sends the string `CD:DIRNAME`
+This opens the logical channel 1 on device 11 and sends the string `CD:DIRNAME`
 to the command channel 15.
 
 BASIC 4 adds some more advanced commands such as `CATALOG`. BASIC parses the
@@ -275,7 +277,7 @@ After power on, the device address gets restored from the EEPROM. If the
 device has jumpers or switches to set the address, it will take this
 setting if a change is detected compared to the last setting during power-on.
 
-There are up to three ways to change the device address:
+There are up to four ways to change the device address:
 
 1. U0 command (see there)
 2. Hardware (jumper or switches)
@@ -539,12 +541,24 @@ x00 files are recognized by checking both the extension of the file
 Disk Images
 -----------
 
-Disk images are recognized by their file extension (.D64, .D41, .D71, .D81,
-.DNP) and their file size (must be one of 174848, 175531, 349696, 351062,
-819200 or a multiple of 65536 for DNP). If the image has an error info block
-appended it will be used to simulate read errors. Writing to a sector with
-an error will always work, but it will not clear the indicated error.
-D81 images with error info blocks are not supported.
+Disk images are recognized by their file extension and their file size:
+
+        Extension  Drive                    Size (with error info)
+        .D64/.D41  1541, 2031, 4040         174848 (175531)
+        .D67       2040/3040 (DOS 1)        176640
+        .D71       1571                     349696 (351062)
+        .D80       8050                     533248 (535331)
+        .D81       1581                     819200
+        .D82       8250, SFD-1001           1066496 (1070662)
+        .DNP       CMD native partition     a multiple of 65536
+
+`HEADER"NAME.D64",Ixx` (`N:NAME.D64,xx`) on a FAT drive creates a new,
+formatted image (see "N"); images of the D9060/D9090 hard disks (.D60,
+.D90) can be created that way but not mounted yet. If the image has an
+error info block appended it will be used to simulate read errors.
+Writing to a sector with an error will always work, but it will not
+clear the indicated error. D81 images with error info blocks are not
+supported.
 
 Warning: There is at least one program out there (DirMaster v2.1/Style by
 THE WIZ) which generates broken DNP files. The usual symptom is that
@@ -560,14 +574,54 @@ of this document.
 REL files
 ---------
 
-REL files work in disk images (side sectors, super side sector on
-D81/D82, see the DOS rules in d64ops.c; D67 has none) and on FAT. On FAT
-they are `name[rsNN].rel` (default) with the record length in the name
-and the records without any header (the same as CIT writes them), or R00
-files with the record length in the x00 header (XE1, XE2). Like the
-drives, a new or grown file is filled with empty records ($FF) up to the
-end of its last 254 byte block. Old files `NAME.REL` with the record
-length in their first byte can still be read.
+REL (relative) files work as on the Commodore drives, in disk images as
+well as on FAT: create one with its record length
+(`DOPEN#2,"NAME",L64` or `OPEN2,8,2,"0:NAME,L,"+CHR$(64)`), choose a
+record with `RECORD#` (the `P` command), then read and write records.
+
+In disk images NODISKEMU follows the DOS of the drive type:
+
+- D64/D41, D71 and D80 as the 1541/4040, 1571 and 8050: side sectors
+  only, at most 720 data blocks per file.
+- D81 and D82 as the 1581 and 8250: with a super side sector, so a file
+  can fill the whole disk.
+- D67 (DOS 1) has no REL files, and DNP images do not support them.
+
+Reading follows what is on the disk, so a REL file from any of these
+drives can be read. `C` copies REL files record by record (see "C"),
+and `V` checks and repairs them (see "V").
+
+On FAT a REL file is stored as `name[rsNN].rel` (default), with the
+record length NN as a decimal number in the name and the records
+without any header, one after the other. CIT writes and reads the same
+format (see "CIT"), so you can copy a REL file between the card and a
+disk image on a PC. Example: a file "KUNDEN" with 64 byte records is
+`kunden[rs64].rel` on the card and shows up as `"KUNDEN" REL` in the
+directory. With XE1 or XE2 it is an R00 file instead, with the record
+length in the x00 header (`kunden.r00`). Like the drives, a new or grown
+file is filled with empty records ($FF) up to the end of its last 254
+byte block. Old files `NAME.REL` with the record length in their first
+byte can still be read.
+
+
+CIT
+---
+
+CIT (Commodore Image Tools, program name `cit`) by Stefan (natas,
+MacGyver4B) creates, looks into, converts and repairs Commodore disk
+images on a PC: D64, D67, D71, D80, D81, D82 and more. It runs on
+Windows, Linux and macOS, and in a browser without installation:
+
+- Source and description: https://github.com/MacGyver4B/CIT
+  (MIT license; Linux and macOS: `make`)
+- Windows: `cit.exe` from the releases of that repository
+- Browser: https://macgyver4b.github.io/CIT/
+
+NODISKEMU and CIT follow the same rules: `V` validates an image as
+`cit --repair` does (`cit --check` only reports), and REL files on FAT
+use the same names (`name[rsNN].rel`). So you can check or repair an
+image on the PC, or move files between the card and an image, without
+loss.
 
 
 X-IMG disk imager
@@ -824,14 +878,14 @@ and there is no reliable way to see if a file is a valid image file.
 
 ### CP, C\<Shift-P> ###
 
-This changes the current partition, see "Partitions" below for details.
+This changes the current partition, see "Partitions" above for details.
 
 ### D ###
 
 Duplicate, as on the Commodore dual drives (BASIC 4.0: BACKUP D0 TO D1
 sends "D1=0"): copies a whole disk image sector by sector onto another
 image of the same type and size, "D1=0" from drive 0 to drive 1 or,
-between any two drives, "D11.0=8.1" (see "Drives of other devices").
+between any two drives, "D11.0=8.1" (see "Drive numbers").
 The target is overwritten completely, including its name and ID.
 
 Errors: 31,SYNTAX ERROR without "=", 74,DRIVE NOT READY for a drive that
@@ -976,7 +1030,7 @@ RD (remove directory) can only remove subdirectories of the current directory.
 
 Scratches (deletes) a file.
 
-`S:DELETEME,METOO' deletes `DELETEME` and `METOO`.
+`S:DELETEME,METOO` deletes `DELETEME` and `METOO`.
 
 Name matching is fully supported, directories are ignored.
 Scratching of multiple files separated by , is also supported with no
@@ -1065,9 +1119,6 @@ Real hard reset - this command causes a restart of the AVR processor
 (skipping the bootloader if installed). < Shift-J > is character code 202.
 
 
-X: Extended commands
---------------------
-
 ### V ###
 
 Validate a mounted disk image (D64/D41, D67, D71, D81, D80, D82; DNP not
@@ -1086,10 +1137,20 @@ with these differences:
   does.
 - Separator lines (pointing to 0/0 or to the header) and 1581 partitions
   (a range of blocks) are kept.
+- REL files: if the data chain and the side sectors are sound, both are
+  kept. Broken side sectors are built anew from the data chain (with a
+  super side sector on D81/D82); a broken data chain is linked anew in
+  the order of sound side sectors. If both are broken, the data stays as
+  a USR file and the side sectors as a DEL file of the same name, so
+  nothing is lost.
 
-The concept, also for the steps still to come (REL repair, DNP, unclosed
-files on FAT), is shared with CIT (`cit --check`, `cit --repair`).
+These are the rules of CIT (`cit --repair`, see "CIT"), so an image
+validated here and one repaired with CIT come out the same. Still to
+come: DNP images and unclosed files on FAT.
 
+
+X: Extended commands
+--------------------
 
 ### XEnum ###
 
@@ -1231,8 +1292,8 @@ Set the file used for file-based M-R emulation.
 ### XR ###
 Disable file-based M-R emulation.
 
-See "M-R, M-W, M-E" below. This setting can be
- permanently saved in the EEPROM using XW.
+See "M-R, M-W, M-E" above. This setting can be
+permanently saved in the EEPROM using XW.
 
 
 ### XW ###
@@ -1280,11 +1341,29 @@ Releases have an even minor version number (1.2.0, 1.4.0, ...). An odd
 minor version number marks a pre-release of the next even one: 1.3.0,
 1.3.1, 1.3.2, ... are release candidates for 1.4.0.
 
-Release candidates carry bootloader version 0. The bootloader installs
-them over any other firmware and installs any release over them, so you
-can go back from a release candidate using only an SD card. Delete the
-binary from the card after updating: a release candidate left on the card
-is installed again at the next start if a different firmware is present.
+The bootloader takes a firmware file from the card only if it carries a
+suitable version number. A release carries its own version number, a
+release candidate (and any other pre-release build) carries version 0.
+At start-up the bootloader compares the file on the card with the
+firmware in the flash:
+
+- A release is installed if it is newer than the firmware in the flash,
+  or if the flash holds a version 0 firmware.
+- A version 0 firmware is installed whenever it differs from the
+  firmware in the flash.
+
+So you can always go from a release to a release candidate and back.
+This is also the way back to an older release, using only an SD card:
+
+1. Put a release candidate on the card and switch the device on: it is
+   installed, as it has version 0.
+2. Delete it from the card, put the older release on the card and switch
+   it on again: it is installed, as the flash now holds version 0.
+3. Delete the binary from the card.
+
+Always delete the binary from the card after updating: a release
+candidate left on the card is installed again at the next start as soon
+as a different firmware is in the flash.
 
 
 Pre-built binaries
