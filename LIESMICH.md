@@ -14,22 +14,16 @@ Einführung
 
 NODISKEMU ist eine Firmware für Geräte wie petSD, petSD+ oder Dave
 Currans pet microSD, mit der der IEEE-488-Bus auf SD-Karten zugreifen
-kann. Stell es dir als CBM 2031 vor, mit einem modernen Speichermedium
-statt Disketten. Angeregt wurde das Projekt von MMC2IEC[1] von Lars
-Pontoppidan, von dem es auch ein paar Stücke Code übernommen hat. Es lief
-einmal auf derselben Hardware, bis es für den dort verwendeten ATmega32
-zu groß wurde.
+kann. Stell es dir als CBM 2031 oder CBM 8050 vor, mit einem modernen
+Speichermedium statt Disketten. Angeregt wurde das Projekt von MMC2IEC[1]
+von Lars Pontoppidan, von dem es auch ein paar Stücke Code übernommen hat.
 
 Die Firmware ist auf DOS- und Dateiebene schon gut mit den CBM-Laufwerken
 verträglich, es bleibt aber noch viel zu tun. Wenn nicht ausdrücklich
 anders beschrieben, funktioniert nichts, was Code im Laufwerk ausführen
 will. Dazu gehört jeder Software-Schnelllader.
 
-NODISKEMU ist ein Fork von sd2iec[2] von Ingo Korb (und anderen) und nicht
-für Geräte mit dem seriellen Commodore-Bus gedacht, wie MMC2IEC, SD2IEC
-oder uIEC. Der meiste Code ist zwar noch vorhanden, das Übersetzen für
-diese Geräte kann aber jederzeit scheitern oder geht schon jetzt nicht
-mehr. Für sie bleibst du besser bei sd2iec.
+NODISKEMU ist ein Fork von sd2iec[2] von Ingo Korb (und anderen).
 
 1. http://pontoppidan.info/lars/index.php?proj=mmc2iec
 2. http://sd2iec.de
@@ -74,8 +68,10 @@ Die CBM-II-Serie wird voll unterstützt. Ein neueres KERNAL lohnt sich
 aber, weil die älteren ein paar Fehler haben. Die PROXA-7000-Erweiterung
 wird voll unterstützt.
 
-OS-9 auf dem SuperPET soll vom FAT-Dateisystem starten, aber nicht von
-Disk-Images.
+OS-9 (Super-OS/9) auf dem SuperPET soll von D80/D82-Disk-Images starten
+(REL-Dateien im Image). Mit NODISKEMU.CFG liest sein Lader von Laufwerk 1:
+Gib dem Gerät ein Laufwerk 1, zum Beispiel mit demselben Image wie
+Laufwerk 0 (siehe „Mehrere Laufwerke“).
 
 ### Probleme ###
 
@@ -137,7 +133,7 @@ Datei zum Schreiben oder Anhängen geöffnet wird, entfernt beim CLOSE. Am
 PC entfernt `attrib -s` es. REL-Dateien werden nie markiert.
 
 Directories im „kurzen“ und „langen“ Format von CMD mit Zeitstempeln gehen
-auch („$=T“), einschließlich Filtern nach Zeitstempel. Die ganze Syntax
+auch (`$=T`), einschließlich Filtern nach Zeitstempel. Die ganze Syntax
 steht in einem CMD-Handbuch, hier zwei einfache Beispiele:
 
 Kurzes Format:
@@ -154,9 +150,11 @@ LIST
 
 ### Partitionsverzeichnis ###
 
-Das Partitionsverzeichnis wie bei CMD ($=P) geht, auch mit Filtern
-($=P:S*). Alle Partitionen haben den Typ „FAT“; das könnte sich der
-Verträglichkeit wegen später zu „NAT“ ändern.
+Das Partitionsverzeichnis wie bei CMD (`$=P`) geht, auch mit Filtern
+(`$=P:S*`). Es listet die Partitionen (siehe „Partitionen“), mit
+NODISKEMU.CFG die Laufwerke. Ein FAT-Verzeichnis, ein DNP-Image und das
+EEPROM-Dateisystem haben den Typ „NAT“, D64-, D71- und D81-Images „41“,
+„71“ und „81“.
 
 ### Directory drucken ###
 
@@ -206,7 +204,6 @@ Befehlskanal 15, zum Beispiel:
 ```
 
 Einen ladbaren DOS-Wedge (als speicherresidentes Programm) gibt es unter
-http://petsd.net/wedge.php für CBM/PET mit BASIC 2 und BASIC 4 und unter
 http://cbm2wedge.sourceforge.net für die CBM-II-Serie.
 
 Noch besser ist ein neueres Editor-ROM mit eingebautem Wedge[1] oder BSOS[2]
@@ -311,8 +308,9 @@ kleinen Dateibrowser oder Schnelllader ablegen, der dann unabhängig von
 der gerade eingesteckten Karte verfügbar ist.
 
 Das EEPROM-Dateisystem meldet sich immer unter der letzten
-Partitionsnummer an (siehe „Partitionen“ unten). In der Partitionsliste
-(„$=P“) findest du seine aktuelle Nummer, oder du sprichst es über den
+Partitionsnummer an, hinter den FAT-Partitionen oder, mit NODISKEMU.CFG,
+hinter den Laufwerken (siehe „Partitionen“ unten). In der Partitionsliste
+(`$=P`) findest du seine aktuelle Nummer, oder du sprichst es über den
 Alias an (siehe unten).
 
 Damit sich leichter rechnen lässt, zählt das EEPROM-Dateisystem Blöcke zu
@@ -332,10 +330,10 @@ Dateien brauchen mehr als einen Directory-Eintrag.
 Partitionen
 -----------
 
-NODISKEMU kann wie die CMD-Laufwerke mehrere Partitionen verwalten. Die
-Partitionen (die bei manchen Geräten auf getrennten Datenträgern liegen)
-werden über die Laufwerksnummer in den Befehlen des Computers
-angesprochen und ab 1 gezählt. Partition 0 ist ein Sonderfall: Weil die
+Ohne NODISKEMU.CFG bindet NODISKEMU bis zu zwei FAT-Partitionen der
+Karte ein, danach das EEPROM-Dateisystem. Die Partitionen werden über die
+Laufwerksnummer in den Befehlen des Computers angesprochen und ab 1
+gezählt. Partition 0 ist ein Sonderfall: Weil die
 meiste Software keine Laufwerksnummern kennt oder immer 0 schickt, zeigt
 diese Partition auf die gerade gewählte Partition. Standardmäßig geht ein
 Zugriff auf Partition 0 auf Partition 1. Das änderst du, indem du
@@ -343,13 +341,19 @@ Zugriff auf Partition 0 auf Partition 1. Das änderst du, indem du
 bis 255. „C<Shift-P>“ (0x42 0xd0) macht dasselbe, erwartet die
 Partitionsnummer aber binär als drittes Zeichen des Befehls.
 
+NODISKEMU.CFG wird nur im Hauptverzeichnis der ersten Partition gesucht.
+Mit NODISKEMU.CFG wählt die Laufwerksnummer stattdessen ein Laufwerk (siehe
+„Laufwerksnummern“), und CP wird mit 30,SYNTAX ERROR abgelehnt. Alle
+Laufwerke liegen auf der ersten Partition, das EEPROM-Dateisystem folgt
+auf die Laufwerke.
+
 Damit du das EEPROM-Dateisystem immer gleich erreichst, egal wie viele
 Partitionen gerade da sind, gibt es ein besonderes Zeichen dafür: Sieht
 NODISKEMU an der Stelle einer Partitionsnummer ein „!“, direkt gefolgt
 von einem Doppelpunkt („!:“), greift es auf das EEPROM-Dateisystem zu,
 wenn es vorhanden ist. Über seine Partitionsnummer erreichst du es
-natürlich weiterhin. Außerdem lädt „$!“ immer das Directory des
-EEPROM-Dateisystems (wenn vorhanden), so wie „$1“ bis „$9“ für die
+natürlich weiterhin. Außerdem lädt `$!` immer das Directory des
+EEPROM-Dateisystems (wenn vorhanden), so wie `$1` bis `$9` für die
 Partitionen 1 bis 9.
 
 
@@ -608,7 +612,7 @@ der Karte `kunden[rs64].rel` und erscheint im Directory als
 `"KUNDEN" REL`. Mit XE1 oder XE2 ist sie stattdessen eine R00-Datei mit
 der Satzlänge im x00-Header (`kunden.r00`). Wie bei den Laufwerken wird
 eine neue oder gewachsene Datei bis zum Ende ihres letzten 254-Byte-Blocks
-mit leeren Sätzen ($FF) aufgefüllt. Alte Dateien `NAME.REL` mit der
+mit leeren Sätzen (`$FF`) aufgefüllt. Alte Dateien `NAME.REL` mit der
 Satzlänge im ersten Byte lassen sich weiterhin lesen.
 
 
@@ -644,28 +648,6 @@ Der PET bleibt Bus-Controller und lässt `tools/ximg/ximg4.prg` laufen; die
 Spurdaten gehen direkt von der Floppy auf die Karte. Programm und
 `X-IMG:`-Befehle sind in `tools/ximg/README.md` beschrieben (deutsch).
 Bisher nur in VICE mit echter Laufwerksemulation getestet.
-
-
-Große Puffer
-------------
-
-Für Befehle, die direkt auf das Speichermedium zugreifen, gibt es größere
-Puffer. Einen großen Puffer bekommst du, indem du eine Datei namens
-„##<d>“ öffnest (genau drei Zeichen), wobei <d> eine einzelne Ziffer ist:
-die Zahl der 256-Byte-Puffer, die zu einem großen verkettet werden, z. B.
-„##2“ für 512 Byte, „##4“ für 1024 Byte usw. Anders als bei einem
-normalen Puffer, bei dem der Schreib-/Lesezeiger auf Byte 1 steht,
-beginnt ein großer Puffer bei Byte 0, weil das dem Autor sinnvoller
-erschien.
-
-Gibt es nicht genug freie Puffer für die gewünschte Größe, steht
-70,NO CHANNEL im Fehlerkanal, und es wird keine Datei geöffnet. Ist der
-Dateiname nicht genau drei Zeichen lang, gibt es der Verträglichkeit
-wegen einen normalen Puffer („#“).
-
-Der Befehl B-P nimmt einen dritten Parameter mit dem oberen Byte der
-Pufferposition. „B-P 9 4 1“ zum Beispiel setzt den Zeiger auf Byte 260
-(1\*256+4) des Puffers auf Sekundäradresse 9.
 
 
 LCD-Dateibrowser
@@ -788,11 +770,6 @@ Weitere wichtige Hinweise
   Dateigröße bei Bedarf berechnen lässt. Die 2 wird addiert, damit der
   Wert nie mit dem Endezeichen (0) oder dem Standardwert (1, verwendet
   zumindest von 1541 und 1571) verwechselt werden kann.
-- Unterstützt deine Hardware mehr als eine SD-Karte, setzt der Wechsel
-  einer Karte die aktuelle Partition auf 1 und das aktuelle
-  Verzeichnis aller Partitionen auf das Hauptverzeichnis zurück. Das nur
-  für die gewechselte Karte zu tun, würde viele Probleme machen, wenn
-  alte und neue Karte unterschiedlich viele Partitionen haben.
 - Wenn du ein Programm schreibst, das NODISKEMU aus irgendeinem Grund
   erkennen muss, nimm dafür NICHT M-R. Nimm den Befehl UI und prüfe, ob
   die Meldung „nodiskemu“ enthält.
@@ -815,7 +792,7 @@ Fehler. Ein FAT-Verzeichnis hat keine Blöcke zum Belegen: B-A meldet dort
 `65,NO BLOCK,00,00`, B-F tut nichts.
 
 
-### B-P ##
+### B-P ###
 
         B-P: kanal position
 
@@ -852,10 +829,10 @@ Nur mit Laufwerksnummern, wie bei den Commodore-Doppellaufwerken
 (BASIC 4.0: COPY D0 TO D1 schickt „C1=0“), werden alle Dateien eines
 Laufwerks mit ihren Namen kopiert: „C1=0“ oder zwischen zwei beliebigen
 Laufwerken „C11.0=8.1“. Unterverzeichnisse werden ausgelassen. Ein
-Namensmuster und ein Typfilter wie bei LOAD"$" beschränken das Kopieren
+Namensmuster und ein Typfilter wie bei `LOAD"$"` beschränken das Kopieren
 auf die passenden Dateien: „C1=0:LOG*=S“ (alle SEQ-Dateien, die mit LOG
 beginnen), „C9.1=9.0:GAME“ (eine Datei, gleicher Name); passt keine, gibt
-es 62,FILE NOT FOUND. „$0:LOG*=S“ (siehe „$“) sagt vorher, wie viele es
+es 62,FILE NOT FOUND. `$0:LOG*=S` (siehe „$“) sagt vorher, wie viele es
 sind. Steht ein Name auf dem Ziel schon, endet das Kopieren mit
 63,FILE EXISTS (die Dateien davor sind kopiert); dasselbe Laufwerk auf
 beiden Seiten gibt 64,FILE TYPE MISMATCH.
@@ -892,6 +869,7 @@ ein gültiges Image ist, lässt sich nicht zuverlässig feststellen.
 ### CP, C\<Shift-P> ###
 
 Wechselt die aktuelle Partition, Einzelheiten unter „Partitionen“ oben.
+Mit NODISKEMU.CFG nicht verfügbar (30,SYNTAX ERROR).
 
 ### D ###
 
@@ -918,10 +896,10 @@ zu laden; ein BASIC-Programm im Speicher bleibt also erhalten:
 
         PRINT#15,"$9.0:LOG*=S":INPUT#15,E,E$,T,S
 
-Die Syntax ist die von LOAD"$...": Laufwerk, Namensmuster, Typfilter
-(=P, =S, =U, =R, =C, =D). E$ ist die Zeile „BLOCKS FREE“ des Directorys,
-VAL(E$) die Zahl der Blöcke; T*256+S ist die Zahl der passenden Einträge
-(versteckte nicht mitgezählt), „$:NAME“ sagt also, ob es die Datei gibt.
+Die Syntax ist die von `LOAD"$..."`: Laufwerk, Namensmuster, Typfilter
+(=P, =S, =U, =R, =C, =D). `E$` ist die Zeile „BLOCKS FREE“ des Directorys,
+`VAL(E$)` die Zahl der Blöcke; T*256+S ist die Zahl der passenden Einträge
+(versteckte nicht mitgezählt), `$:NAME` sagt also, ob es die Datei gibt.
 Beispiel: „00,661 BLOCKS FREE.,00,03“.
 
 Auf einem FAT-Laufwerk mit mehr als 65535 freien Blöcken bleibt die Zahl
@@ -961,7 +939,7 @@ aufnehmen lassen. Damit die Laufwerkserkennung von GEOS mit NODISKEMU
 richtig funktioniert und sich zwischen den Modi 1541/71/81 wechseln lässt,
 gibt es eine dateibasierte M-R-Emulation: Ist mit dem Befehl XR eine Datei
 als Quelle für M-R eingerichtet, wird ihr Inhalt für M-R-Befehle
-geliefert, die eine Adresse im Bereich $8000-$ffff lesen wollen. Die
+geliefert, die eine Adresse im Bereich `$8000`-`$FFFF` lesen wollen. Die
 ROM-Datei sollte eine Kopie des ROM-Inhalts einer 1541/71/81 sein (Header
 werden automatisch übersprungen), ihr Name darf höchstens 16 Zeichen lang
 sein. Bei einem M-R-Befehl wird die Datei an drei Stellen gesucht:
@@ -1067,7 +1045,7 @@ der Wochentag ignoriert und aus dem Datum berechnet.
 
 Die Formate:
 
-- „A“SCII: "SUN. 01/20/08 01:23:45 PM"+CHR$(13)
+- „A“SCII: "SUN. 01/20/08 01:23:45 PM"+`CHR$(13)`
   Der Wochentag ist einer von "SUN.", "MON.", "TUES", "WED.", "THUR",
   "FRI.", "SAT.". Das Jahr ist modulo 100.
 
@@ -1093,7 +1071,7 @@ Beim Stellen der Uhr gilt ein Jahr unter 80 als 20xx. Jahre nach 2099
 werden nicht unterstützt. T-W weist Jahre außerhalb des Bereichs mit
 31,SYNTAX ERROR,00,00 ab.
 
-- „I“SO-8601-Teilmenge: "2008-01-20T13:23:45 SUN"+CHR$(13)
+- „I“SO-8601-Teilmenge: "2008-01-20T13:23:45 SUN"+`CHR$(13)`
   Dieses Format entspricht ISO 8601 und hängt eine Abkürzung des
   Wochentags an, aus derselben Tabelle wie beim Format A, aber ohne das
   vierte Zeichen. Bei T-W wird alles nach den Sekunden ignoriert und der
@@ -1106,7 +1084,7 @@ werden nicht unterstützt. T-W weist Jahre außerhalb des Bereichs mit
 
 ### U0 ###
 
-  Die Geräteadresse lässt sich mit "U0>"+chr$(neue adresse) ändern;
+  Die Geräteadresse lässt sich mit `"U0>"+CHR$(neue adresse)` ändern;
   andere U0-Befehle gibt es derzeit nicht.
 
 
@@ -1141,7 +1119,7 @@ aus dem Directory aufgebaut, mit diesen Unterschieden:
 
 - Ein falscher Verweis, eine Schleife oder eine Kette, die in die Blöcke
   einer anderen Datei läuft, wird abgeschnitten: Der letzte gute Block
-  bekommt den Verweis 0/$FF, und die Blockzahl des Eintrags wird
+  bekommt den Verweis 0/`$FF`, und die Blockzahl des Eintrags wird
   berichtigt. Gemeinsam benutzte Blöcke behält die Datei, die im
   Directory zuerst kommt. Eine Datei ohne eigenen Block bleibt zum
   Hinweis als DEL-Eintrag mit Verweis auf den Header im Directory
@@ -1243,33 +1221,6 @@ ignoriert. Die Einstellung lässt sich mit XW im EEPROM speichern,
 Standard ist eingeschaltet (+).
 
 
-###XDdrv=val ###
-Laufwerke einrichten. Auf Geräten mit ATA oder mehreren Laufwerkstypen
-lassen sich damit Laufwerke einschalten oder umsortieren. drv ist der
-Laufwerksplatz (0-7), val einer dieser Werte:
-
-                0: ATA-Gerät Master
-                1: ATA-Gerät Slave
-                4: erstes SD/MMC-Gerät
-                5: zweites SD/MMC-Gerät
-                6: (reserviert)
-               15: kein Gerät
-
-Wählen lassen sich nur Geräte, die die jeweilige Hardware unterstützt;
-für nicht unterstützte Gerätetypen gibt es einen Fehler. Ein Gerät kann
-auch nicht auf mehreren Laufwerksplätzen liegen. ATA-Geräte lassen sich
-damit zwar umsortieren, davon wird aber dringend abgeraten; nimm dafür
-die Master/Slave-Jumper der ATA-Geräte. Um die Laufwerkseinrichtung
-zurückzusetzen, setze alle Plätze auf „kein Gerät“. Der Wert lässt sich
-mit XW dauerhaft im EEPROM speichern.
-
-
-### XD? ###
-
-Zeigt die aktuelle Laufwerkseinrichtung. Beispiel:
-`03,D:00=04:01=00:02=01,10,01`. Die Spur gibt die aktuelle Geräteadresse
-an, der Sektor weitere Statusinformationen zur Laufwerkseinrichtung.
-
 ### XM+ / XM- ###
 Schaltet das LCD-Menü ein bzw. aus (nur auf manchen Geräten). Ist es
 ausgeschaltet, können die Signalleitungen der Tasten zum Lesen der
@@ -1281,7 +1232,8 @@ gilt. Standard ist eingeschaltet (+).
 ### X ###
 X ohne weitere Zeichen meldet den aktuellen Stand aller erweiterten
 Einstellungen über den Fehlerkanal, ähnlich wie DolphinDOS. Beispiel:
-"03,J-:C152:E01+:B+:*+,08,00". Die Spur gibt die aktuelle Geräteadresse
+"03,E00+:*+:I00:R,11,00" (Endungsmodus und Endungen ausblenden,
+*-Vergleich, XI-Modus, XR-Datei). Die Spur gibt die aktuelle Geräteadresse
 an.
 
 
@@ -1289,6 +1241,10 @@ an.
 
 Richtet eine Swap-Liste ein. Zeilen, die mit einem Semikolon (`;`)
 beginnen, sind Kommentare und werden übersprungen.
+
+Die Swap-Liste ist in der Firmware derzeit abgeschaltet: `XS:name` wird
+angenommen, wirkt aber nicht (siehe „Einschränkungen“ unter „Mehrere
+Laufwerke“).
 
 
 ### XS ###
@@ -1313,7 +1269,7 @@ Dieser Befehl speichert die aktuellen Einstellungen im EEPROM. Sie werden
 bei jedem Reset des AVR automatisch gelesen, deine Änderungen bleiben also
 auch nach dem Ausschalten erhalten.
 
-Gespeichert werden der Endungsmodus, die Laufwerkseinrichtung und die
+Gespeichert werden der Endungsmodus, die übrigen X-Einstellungen und die
 aktuelle Geräteadresse. Hast du die Geräteadresse per Software geändert,
 startet NODISKEMU mit dieser Adresse, außer du hast die Adress-Jumper (falls
 vorhanden) inzwischen anders gesteckt als beim Speichern. Man kann sich
@@ -1372,18 +1328,9 @@ Release-Kandidat, der auf der Karte bleibt, wird beim nächsten Start
 wieder installiert, sobald eine andere Firmware im Flash steckt.
 
 
-Fertige Binärdateien
---------------------
-
-Die Entwicklungsquellen werden einmal täglich für alle unterstützten
-Hardware-Varianten übersetzt, wenn sich etwas geändert hat. Diese
-Binärdateien gibt es unter http://petsd.net/nightlies.php?lang=en,
-zusammen mit einer Anleitung zum Update.
-
-
 Hinweise zum Übersetzen
 -----------------------
-NODISKEMU braucht avr-libc in Version 1.8.x.
+NODISKEMU braucht avr-libc ab Version 1.8.
 
 NODISKEMU lässt sich in mehreren Konfigurationen übersetzen, gesteuert
 über Konfigurationsdateien. Standardmäßig sucht das Makefile eine Datei
@@ -1453,21 +1400,21 @@ den Kommentaren in main.c und in COPYING.
 
 Abkündigungen
 -------------
-Folgende Funktionen werden oder könnten künftig entfernt werden:
 
-- Partitionsunterstützung
+Der Befehl D steht jetzt für Duplicate wie bei den
+Commodore-Doppellaufwerken (siehe „D“). Die Befehle DI, DR und DW für den
+direkten Zugriff auf Sektoren des Speichermediums sind entfernt.
 
-#### M2I-Unterstützung ####
-M2I ist überflüssig, seit P00 transparent unterstützt wird. Willst du
-deine Software im M2I-Format weiter verwenden, wandle die Dateien ins
-P00-Format um (z. B. mit m2itopc64.c) und stell dein Gerät auf den
-Endungsmodus 2 (XE2). Mir sind keine M2I-Dateien für den PET bekannt,
-das sollte also niemandem wehtun.
+Große Puffer (Öffnen von „##<d>“ für <d> verkettete 256-Byte-Puffer und
+der dritte Parameter von B-P für das obere Byte der Pufferposition)
+wurden nur von diesen Befehlen gebraucht. Sie sind nicht mehr beschrieben
+und werden in einer künftigen Version entfernt.
 
-#### Partitionsunterstützung ####
-Commodores Festplatten kannten keine Partitionen, Windows kommt mit
-mehreren Partitionen auf einer SD-Karte nicht zurecht, und sie vertragen
-sich nicht mit mehreren Laufwerken je Gerät.
+Partitionsunterstützung: Seit 1.3.0 werden nur die ersten beiden
+Partitionen einer Karte eingebunden (1.2.0: vier), und das nur ohne
+NODISKEMU.CFG. Mit NODISKEMU.CFG liegen alle Laufwerke auf der ersten
+Partition. Mehr als eine Partition wird in einer künftigen Version nicht
+mehr unterstützt.
 
 Weiterlesen
 -----------

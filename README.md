@@ -11,21 +11,16 @@ Introduction
 
 NODISKEMU is firmware, used in hardware designs like petSD, petSD+ or
 Dave Curran's pet microSD that allows the IEEE-488 bus to access
-SD cards  - think of it as a CBM 2031 with a modern storage medium instead
-of disks. The project was inspired by (and uses a few bits of code from)
-MMC2IEC[1] by Lars Pontoppidan and once ran on the same hardware before it
-grew too big for the ATmega32 used there.
+SD cards  - think of it as a CBM 2031 or CBM 8050 with a modern storage
+medium instead of disks. The project was inspired by (and uses a few bits of
+code from) MMC2IEC[1] by Lars Pontoppidan.
 
 Currently, the firmware provide good DOS and file-level compatibility with CBM
 drives, but much work remains.  Unless specifically noted, anything that tries
 to execute code on the device will not work, this includes every software
 fastloader.
 
-NODISKEMU is a fork of sd2iec[2] by Ingo Korb (et al.) and is not intended to
-be used on devices equipped with a Commodore serial bus, such as MMC2IEC,
-SD2IEC or uIEC. Though most code still persists, compilation for these targets
-may break at any time or is already broken. You better keep using sd2iec
-for those.
+NODISKEMU is a fork of sd2iec[2] by Ingo Korb (et al.).
 
 1. http://pontoppidan.info/lars/index.php?proj=mmc2iec
 2. http://sd2iec.de
@@ -70,8 +65,10 @@ The CBM-II series are fully supported, however you might want to
 upgrade to a recent KERNAL because the older ones contain a couple
 of bugs. The PROXA 7000 extension is fully supported.
 
-OS-9 on the SuperPET is reported to boot from the FAT filesystem, but not
-from disk images.
+OS-9 (Super-OS/9) on the SuperPET is reported to boot from D80/D82 disk
+images (REL files inside the image). With NODISKEMU.CFG, its loader reads
+from drive 1: give the device a drive 1, e.g. with the same image as
+drive 0 (see "Multiple drives").
 
 ### Issues ###
 
@@ -130,7 +127,7 @@ when the file is opened for writing or appending, removed on CLOSE.
 On a PC `attrib -s` removes it. REL files are never marked.
 
 CMD-style "short" and "long" directory listings with timestamps are supported
-("$=T"), including timestamp filters. Please read a CMD manual for a complete
+(`$=T`), including timestamp filters. Please read a CMD manual for a complete
 description of the syntax, two basic examples are provided here:
 
 Short format:
@@ -147,9 +144,11 @@ LIST
 
 ### Partition directory ###
 
-The CMD-style partition directory ($=P) is supported, including filters
-($=P:S*). All partitions are listed with type "FAT", although this could
-change to "NAT" later for compatibility.
+The CMD-style partition directory (`$=P`) is supported, including filters
+(`$=P:S*`). It lists the partitions (see "Partitions"), with
+NODISKEMU.CFG the drives. A FAT directory, a DNP image and the EEPROM
+file system are listed with type "NAT", D64, D71 and D81 images with
+"41", "71" and "81".
 
 ### Printing the directory ###
 
@@ -199,8 +198,7 @@ sent to the command channel 15, e.g.:
 ```
 
 A loadable DOS wedge (as a terminate and stay resident program) is available
-from http://petsd.net/wedge.php for CBM/PET computers with BASIC 2 and BASIC 4
-and from http://cbm2wedge.sourceforge.net for the CBM-II series.
+from http://cbm2wedge.sourceforge.net for the CBM-II series.
 
 Better yet, get an updated editor ROM with built-in wedge[1] or upgrade your
 CBM 8296 to BSOS[2] to have the wedge available right from the start after
@@ -308,8 +306,9 @@ small file browser or fast loader so it can be used independent of the
 storage medium that is currently inserted.
 
 The EEPROM file system will always register itself on the last
-partition number (see "Partitions" below). You can check the list of
-partitions ("$=P") to find the current partition number of the EEPROM
+partition number, after the FAT partitions or, with NODISKEMU.CFG,
+after the drives (see "Partitions" below). You can check the list of
+partitions (`$=P`) to find the current partition number of the EEPROM
 file system or use the alias function (see below) to access it.
 
 To simplify calculations, block numbers on the EEPROMFS are calculated
@@ -332,17 +331,23 @@ one directory entry.
 Partitions
 ----------
 
-NODISKEMU features a multi-partition support similar to that of the CMD
-drives. The partitions (which may be on separate drives for some hardware
-configurations) are accessed using the drive number of the commands
-sent from the computer and are numbered starting with 1. Partition 0
-is a special case: Because most software doesn't support drive numbers
-or always sends drive number 0, this partition points to the currently
-selected partition. By default, accesses to partition 0 will access
-partition 1, this can be changed by sending "CP<num>" over the command
-channel with <num> being an ASCII number from 1 to 255. "C<Shift-P"
-(0x42 0xd0) works the same, but expects a binary partition number as the
-third character of the command.
+Without NODISKEMU.CFG, NODISKEMU mounts up to two FAT partitions of the
+card, followed by the EEPROM file system. The partitions are accessed
+using the drive number of the commands sent from the computer and are
+numbered starting with 1. Partition 0 is a special case: Because most
+software doesn't support drive numbers or always sends drive number 0,
+this partition points to the currently selected partition. By default,
+accesses to partition 0 will access partition 1, this can be changed by
+sending "CP<num>" over the command channel with <num> being an ASCII
+number from 1 to 255. "C<Shift-P" (0x42 0xd0) works the same, but
+expects a binary partition number as the third character of the
+command.
+
+NODISKEMU.CFG is only looked for in the root directory of the first
+partition. With NODISKEMU.CFG, the drive number selects a drive instead
+(see "Drive numbers"), and CP is rejected with 30,SYNTAX ERROR. All
+drives are on the first partition, the EEPROM file system follows the
+drives.
 
 To allow a "stable" access to the EEPROM file system no matter how
 many partitions are currently available, a special character has been
@@ -351,8 +356,8 @@ available). When NODISKEMU sees a "!" character where it expects a
 partition number and the "!" character is directly followed by a colon
 (i.e. "!:"), it will access the EEPROMFS if available. Direct access
 using the assigned partition number is of course still
-available. Additionally "$!" will always load the directory of the
-EEPROM file system partition (if available), similar to "$1" to "$9"
+available. Additionally `$!` will always load the directory of the
+EEPROM file system partition (if available), similar to `$1` to `$9`
 for partitions 1 to 9.
 
 
@@ -599,7 +604,7 @@ disk image on a PC. Example: a file "KUNDEN" with 64 byte records is
 `kunden[rs64].rel` on the card and shows up as `"KUNDEN" REL` in the
 directory. With XE1 or XE2 it is an R00 file instead, with the record
 length in the x00 header (`kunden.r00`). Like the drives, a new or grown
-file is filled with empty records ($FF) up to the end of its last 254
+file is filled with empty records (`$FF`) up to the end of its last 254
 byte block. Old files `NAME.REL` with the record length in their first
 byte can still be read.
 
@@ -635,28 +640,6 @@ bus controller and runs `tools/ximg/ximg4.prg`; the track data go from
 the floppy to the card directly. See `tools/ximg/README.md` (German) for
 the program and the `X-IMG:` commands. So far tested in VICE with true
 drive emulation only.
-
-
-Large buffers
--------------
-
-To support commands which directly access the storage devices support
-for larger buffers was added. A large buffer can be allocated by
-opening a file named "##<d>" (exactly three characters" with <d> replaced
-by a single digit specifying the number of 256-byte buffers to be
-chained into one large buffer - e.g. "##2" for a 512 byte buffer,
-"##4" for 1024 bytes etc. Unlike a standard buffer where the read/write
-pointer is set to byte 1, a large buffer will start with the r/w pointer
-pointing to byte 0 because that seems to be more sensible to the author.
-
-If there aren't enough free buffers to support the size you requested
-a 70,NO CHANNEL message is set in the error channel and no file is
-opened. If the file name isn't exactly three bytes long a standard
-buffer ("#") will be allocated instead for compatibility.
-
-The B-P command supports a third parameter that holds the high byte
-of the buffer position, For example, "B-P 9 4 1" positions to byte
-260 (1\*256+4) of the buffer on secondary address 9.
 
 
 LCD file browser
@@ -776,11 +759,6 @@ Other important notes
   true size of the file if required. The 2 is added so it can never be
   mistaken for an end marker (0) or for the default value (1, used by at
   least the 1541 and 1571 disk drives).
-- If your hardware supports more than one SD card, changing either one
-  will reset the current partition to 1 and the current directory of
-  all partitions to the root drive. Doing this just for the card that
-  was changed would cause lots of problems if the number of partitions
-  on the previous and the newly inserted cards are different.
 - If you are the author of a program that needs to detect NODISKEMU for
   some reason, DO NOT use M-R for this purpose. Use the UI command
   instead and check the message you get for "nodiskemu" instead.
@@ -803,7 +781,7 @@ A FAT directory has no blocks to allocate: B-A reports
 `65,NO BLOCK,00,00` there, B-F does nothing.
 
 
-### B-P ##
+### B-P ###
 
         B-P: channel position
 
@@ -840,9 +818,9 @@ With drive numbers only, as on the Commodore dual drives (BASIC 4.0:
 COPY D0 TO D1 sends "C1=0"), all files of a drive are copied, keeping
 their names: "C1=0" or, between any two drives, "C11.0=8.1".
 Subdirectories are left out. A name pattern and type filter as with
-LOAD"$" limit the copy to the matching files: "C1=0:LOG*=S" (all SEQ
+`LOAD"$"` limit the copy to the matching files: "C1=0:LOG*=S" (all SEQ
 files starting with LOG), "C9.1=9.0:GAME" (one file, same name);
-62,FILE NOT FOUND if none matches. "$0:LOG*=S" (see "$") tells
+62,FILE NOT FOUND if none matches. `$0:LOG*=S` (see "$") tells
 beforehand how many that are. A name that is already on the target ends
 the copy with 63,FILE EXISTS (the files before it are copied); the same
 drive on both sides gives 64,FILE TYPE MISMATCH.
@@ -879,6 +857,7 @@ and there is no reliable way to see if a file is a valid image file.
 ### CP, C\<Shift-P> ###
 
 This changes the current partition, see "Partitions" above for details.
+Not available with NODISKEMU.CFG (30,SYNTAX ERROR).
 
 ### D ###
 
@@ -903,10 +882,10 @@ a directory, so a BASIC program in memory stays:
 
         PRINT#15,"$9.0:LOG*=S":INPUT#15,E,E$,T,S
 
-The syntax is that of LOAD"$...": drive, name pattern, type filter
-(=P, =S, =U, =R, =C, =D). E$ is the "BLOCKS FREE" line of the
-directory, VAL(E$) the number of blocks; T*256+S is the number of
-matching entries (hidden ones not counted), so "$:NAME" tells if a
+The syntax is that of `LOAD"$..."`: drive, name pattern, type filter
+(=P, =S, =U, =R, =C, =D). `E$` is the "BLOCKS FREE" line of the
+directory, `VAL(E$)` the number of blocks; T*256+S is the number of
+matching entries (hidden ones not counted), so `$:NAME` tells if a
 file is there. Example: "00,661 BLOCKS FREE.,00,03".
 
 On a FAT drive with more than 65535 blocks free the number stays at
@@ -947,7 +926,7 @@ work properly with NODISKEMU and to allow switching between
 1541/71/81 modes, file-based M-R emulation has been implemented.
 If a file has been set up as M-R data source using the XR
 command, its contents will be returned for M-R commands that try
-to read an address in the range of $8000-$ffff. The ROM file
+to read an address in the range of `$8000`-`$FFFF`. The ROM file
 should be a copy of the ROM contents of a 1541/71/81 drive (any
 headers will be skipped automatically), its name must be 16
 characters or less. When an M-R command is received, the file
@@ -1054,7 +1033,7 @@ week is ignored and calculated based on the date instead.
 
 The possible formats are:
 
-- "A"SCII: "SUN. 01/20/08 01:23:45 PM"+CHR$(13)
+- "A"SCII: "SUN. 01/20/08 01:23:45 PM"+`CHR$(13)`
   The day-of-week string can be any of "SUN.", "MON.", "TUES", "WED.",
   "THUR", "FRI.", "SAT.". The year field is modulo 100.
 
@@ -1079,7 +1058,7 @@ When the time is set a year less than 80 is interpreted as 20xx.
 Years after 2099 are not supported. T-W rejects out-of-range years with
 31,SYNTAX ERROR,00,00.
 
-- "I"SO 8601 subset: "2008-01-20T13:23:45 SUN"+CHR$(13)
+- "I"SO 8601 subset: "2008-01-20T13:23:45 SUN"+`CHR$(13)`
   This format complies with ISO 8601 and adds a day of week
   abbreviation using the same table as the A format, but omitting
   the fourth character. When it is used with T-W, anything beyond
@@ -1094,7 +1073,7 @@ Years after 2099 are not supported. T-W rejects out-of-range years with
 
 ### U0 ###
 
-  Device address changing with "U0>"+chr$(new address) is supported,
+  Device address changing with `"U0>"+CHR$(new address)` is supported,
   other U0 commands are currently not implemented.
 
 
@@ -1126,7 +1105,7 @@ yet): the BAM is built anew from the directory, as a Commodore drive does,
 with these differences:
 
 - A bad link, a loop or a chain that runs into another file's blocks is
-  cut: the last good block gets the link 0/$FF and the block count of the
+  cut: the last good block gets the link 0/`$FF` and the block count of the
   entry is corrected. The file that comes first in the directory keeps
   shared blocks. A file without a block of its own stays in the directory
   as DEL pointing to the header, as a hint.
@@ -1229,37 +1208,6 @@ This flag can be saved in the EEPROM using XW, the default value
 is enabled (+).
 
 
-###XDdrv=val ###
-Configure drives.  On ATA-based units or units with multiple
-drive types, this command can be used to enable or reorder
-the drives.  drv is the drive slot (0-7), while val is one
-of:
-
-                0: Master ATA device
-                1: Slave ATA device
-                4: Primary SD/MMC device
-                5: Secondary SD/MMC device
-                6: (reserved)
-               15: no device
-
-Note that only devices supported by the specific hardware
-can be selected.  Unsupported device types will return an
-error if requested.  Also, note that you cannot select a device
-in multiple drive slots.  Finally, while it is possible to
-re-order ATA devices using this functionality, it is strongly
-discouraged.  Use the master/slave jumpers on the ATA devices
-instead.  To reset the drive configuration, set all drive slots
-to "no device".  This value can be permanently saved in the
-EEPROM using XW.
-
-
-### XD? ###
-
-View the current drive configuration.  Example result:
-`03,D:00=04:01=00:02=01,10,01`  The track indicates the
-current device address, while the sector indicates extended
-drive configuration status information.
-
 ### XM+ / XM- ###
 Enable/disable the LCD menu system, only available on some devices. If
 disabled, signal lines used for buttons may get used to read the device
@@ -1271,7 +1219,8 @@ is enabled (+).
 ### X ###
 X without any following characters reports the current state
 of all extended parameters via the error channel, similar
-to DolphinDOS. Example result: "03,J-:C152:E01+:B+:*+,08,00"
+to DolphinDOS. Example result: "03,E00+:*+:I00:R,11,00"
+(extension mode and hiding, * matching, XI mode, XR file).
 The track indicates the current device address.
 
 
@@ -1279,6 +1228,9 @@ The track indicates the current device address.
 
 Set up a swap list. Lines starting with a semicolon (`;`) are comments
 and are skipped when parsing the list.
+
+The swap list is currently disabled in the firmware: `XS:name` is
+accepted, but has no effect (see "Limitations" under "Multiple drives").
 
 
 ### XS ###
@@ -1306,7 +1258,7 @@ any changes you made will persist even after turning off
 the hardware.
 
 The stored configuration include the extension mode,
-drive configuration and the current device address.
+the other X settings and the current device address.
 If you have changed the device address by software,
 NODISKEMU will power up with that address unless
 you have changed the device address jumpers (if available) to
@@ -1366,18 +1318,9 @@ candidate left on the card is installed again at the next start as soon
 as a different firmware is in the flash.
 
 
-Pre-built binaries
-------------------
-
-The development sources are compiled for all supported hardware
-variants once a day if there are any changes. These binaries are
-available from http://petsd.net/nightlies.php?lang=en including instructions
-for updating.
-
-
 Compilation notes
 -----------------
-NODISKEMU requires avr-libc version 1.8.x.
+NODISKEMU requires avr-libc version 1.8 or later.
 
 NODISKEMU is set up to be compiled in multiple configurations, controlled by
 configuration files. By default the Makefile looks for a file named
@@ -1442,21 +1385,20 @@ COPYING for details.
 
 Deprecation notices
 -------------------
-The following feature(s) will or may be removed in the future:
 
-- partition support
+The D command is now Duplicate, as on the Commodore dual drives (see
+"D"). The direct sector access commands DI, DR and DW on raw storage
+sectors have been removed.
 
-#### M2I support ####
-M2I support has been redundant since the introduction of transparent
-P00 support. To continue to use your M2I-format software, convert
-your files to P00 format (e.g. with m2itopc64.c) and set your device
-to extension mode 2 (XE2). I'm not aware of any M2I files to be used
-with a PET so this shouldn't hurt anybody.
+Large buffers (opening "##<d>" for <d> chained 256-byte buffers, and the
+third parameter of B-P for the high byte of the buffer position) were
+needed by these commands only. They are no longer documented and will be
+removed in a future version.
 
-#### Partition support ####
-Commodore's hard drives didn't support them, Windows is unable to cope
-with multiple partitions on a single SD card and they're conflicting with
-support for multiple drives per disk unit.
+Partition support: since 1.3.0 only the first two partitions of a card
+are mounted (1.2.0: four), and only without NODISKEMU.CFG. With
+NODISKEMU.CFG all drives are on the first partition. Support for more
+than one partition will be removed in a future version.
 
 Further Reading
 ---------------
