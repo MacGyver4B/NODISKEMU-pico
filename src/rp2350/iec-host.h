@@ -113,4 +113,9 @@ void iec_pio_begin(uint32_t levels);
 void iec_pio_end(void);
 void iec_pio_put(uint32_t word);
 
+/* Fast Serial empfangen per PIO (Burst) */
+void iec_fs_rx_start(void);
+void iec_fs_rx_stop(void);
+int iec_fs_rx_get(unsigned timeout_us);
+
 #endif
