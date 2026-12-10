@@ -596,7 +596,7 @@ void iec_mainloop(void) {
       while (IEC_ATN) {
         handle_lcd();
         handle_buttons();
-        rtc_poll();
+        rtc_poll(led_state & LED_BUSY);  // ATN is high here
 #ifdef HAVE_HOTPLUG
         /* Handle a card change right away to update the display.  */
         /* The ATN interrupt answers the bus meanwhile. Errors are  */

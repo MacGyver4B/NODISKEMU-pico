@@ -1470,7 +1470,8 @@ void ieee_mainloop(void) {
     // as long as the ATN interrupt stays enabled
     handle_card_changes();
     prt_tick();
-    rtc_poll();
+    rtc_poll(!ieee488_ATN() || ieee488_ListenActive ||
+             ieee488_TalkingDevice || (led_state & LED_BUSY));
     handle_lcd();
     if (handle_buttons()) break; // switch to IEC bus?
   }
