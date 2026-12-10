@@ -25,3 +25,5 @@ CONFIG_IEC_RELAY=y
 
 # Disk imager: data phase with a CBM floppy, directed by the PET (X-IMG:)
 CONFIG_XIMG=y
+# disk images in the PSRAM (Olimex XXL), found at start-up
+CONFIG_IMGCACHE=y
