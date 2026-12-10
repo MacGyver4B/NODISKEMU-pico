@@ -96,17 +96,11 @@ target_compile_definitions(petsd2 PRIVATE
   PRODUCT_NAME="PETSD2P V"
   HWNAME="${PSD2_HWNAME}"
   LONGVERSION="-${PSD2_HWNAME}"
-  PICO_USE_GPIO_COPROCESSOR=0
 )
 target_compile_options(petsd2 PRIVATE -Wall -Wno-unused-function $<$<COMPILE_LANGUAGE:C>:-Wno-pointer-sign> -Wno-char-subscripts)
 if(PSD2_EMU)
   target_compile_definitions(petsd2 PRIVATE
     PSD2_EMU=1
-    PICO_RUNTIME_SKIP_INIT_BOOTROM_RESET=1
-    PICO_RUNTIME_SKIP_INIT_PER_CORE_BOOTROM_RESET=1
-    PICO_BOOTROM_LOCKING_ENABLED=0
-    PICO_USE_SW_SPIN_LOCKS=0
-    PICO_TIME_DEFAULT_ALARM_POOL_DISABLED=1
   )
 endif()
 target_link_libraries(petsd2 pico_stdlib hardware_pio hardware_spi hardware_uart hardware_watchdog
