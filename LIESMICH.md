@@ -69,9 +69,12 @@ aber, weil die älteren ein paar Fehler haben. Die PROXA-7000-Erweiterung
 wird voll unterstützt.
 
 OS-9 (Super-OS/9) auf dem SuperPET soll von D80/D82-Disk-Images starten
-(REL-Dateien im Image). Mit NODISKEMU.CFG liest sein Lader von Laufwerk 1:
-Gib dem Gerät ein Laufwerk 1, zum Beispiel mit demselben Image wie
-Laufwerk 0 (siehe „Mehrere Laufwerke“).
+(REL-Dateien im Image). Sein Lader liest wie die Waterloo-Sprachen
+(„disk/1.“) von Laufwerk 1. Ohne NODISKEMU.CFG ist Laufwerk 1 dasselbe wie
+Laufwerk 0, das geht also ohne Änderung. Mit NODISKEMU.CFG gib dem Gerät
+ein Laufwerk 1, zum Beispiel mit demselben Image oder Verzeichnis wie
+Laufwerk 0 (siehe „Mehrere Laufwerke“); sonst meldet Laufwerk 1
+74,DRIVE NOT READY.
 
 ### Probleme ###
 
@@ -458,6 +461,9 @@ Laufwerksnummer des angesprochenen Geräts, keine Partitionsnummer:
 | `NAME` (schreiben)      | Laufwerk 0                                 |
 | `0:NAME`, `1:NAME`      | Laufwerk 0 oder Laufwerk 1                 |
 | `1:NAME` (Einzellaufwerk) | `74,DRIVE NOT READY`                     |
+
+Das gilt auch für die Laufwerksnummer von `U1`/`U2`, `B-R`/`B-W` und
+`B-A`/`B-F`: Laufwerk 1 eines Einzellaufwerks meldet `74,DRIVE NOT READY`.
 
 Das entspricht den Doppellaufwerken mit CBM-DOS 2, die BASIC-4-Befehle
 arbeiten also wie erwartet, z. B. `DIRECTORY D1,U8`, `DLOAD"NAME",D1,U8`
@@ -1095,6 +1101,9 @@ Disk-Image eingebunden ist.
 
 `U1 kanal laufwerk spur sektor` liest einen Block,
 `U2 kanal laufwerk spur sektor` schreibt einen Block
+
+Mit NODISKEMU.CFG wählt laufwerk Laufwerk 0 oder Laufwerk 1 des Geräts;
+ein nicht eingerichtetes Laufwerk meldet `74,DRIVE NOT READY`.
 
 
 ### UI/UJ ###

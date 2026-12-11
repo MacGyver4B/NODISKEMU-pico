@@ -741,12 +741,16 @@ static void parse_block(void) {
 
     uint8_t part = buf->pvt.buffer.part;
 #ifdef CONFIG_MULTIDRIVE
-    /* The second parameter is the drive: U1:2,1,39,0 reads from drive 1
-       (or from drive 0's disk if the device has no drive 1 in NODISKEMU.CFG) */
+    /* The second parameter is the drive: U1:2,1,39,0 reads from drive 1. */
+    /* A device without drive 1 reports 74 like "1:" and never reads or   */
+    /* writes drive 0 instead.                                            */
     if (md_active && pcount >= 4 && params[1] < MD_DRIVES) {
       uint8_t slot = md_drive_slot(params[1]);
-      if (slot != MD_NO_SLOT)
-        part = slot;
+      if (slot == MD_NO_SLOT) {
+        set_error(ERROR_DRIVE_NOT_READY);
+        return;
+      }
+      part = slot;
     }
 #endif
 
@@ -806,8 +810,11 @@ static void parse_block(void) {
 #ifdef CONFIG_MULTIDRIVE
     if (md_active && params[0] < MD_DRIVES) {
       uint8_t slot = md_drive_slot(params[0]);
-      if (slot != MD_NO_SLOT)
-        bpart = slot;
+      if (slot == MD_NO_SLOT) {
+        set_error(ERROR_DRIVE_NOT_READY);
+        return;
+      }
+      bpart = slot;
     }
 #endif
     if (partition[bpart].fop == &d64ops)
@@ -1389,13 +1396,7 @@ static void parse_validate(void) {
   path_t  path;
 
   clean_cmdbuffer();
-#ifdef CONFIG_MULTIDRIVE
-  md_drive_exact = 1;
   path.part = parse_partition(&name);
-  md_drive_exact = 0;
-#else
-  path.part = parse_partition(&name);
-#endif
   if (path.part >= max_part) {
     set_error(ERROR_DRIVE_NOT_READY);
     return;
@@ -1675,14 +1676,7 @@ static void parse_new(void) {
   clean_cmdbuffer();
 
   name = command_buffer+1;
-#ifdef CONFIG_MULTIDRIVE
-  /* N1: never formats drive 0 when the device has no drive 1 */
-  md_drive_exact = 1;
   part = parse_partition(&name);
-  md_drive_exact = 0;
-#else
-  part = parse_partition(&name);
-#endif
   if (part >= max_part) {
     set_error(ERROR_DRIVE_NOT_READY);
     return;

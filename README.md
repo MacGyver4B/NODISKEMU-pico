@@ -66,9 +66,11 @@ upgrade to a recent KERNAL because the older ones contain a couple
 of bugs. The PROXA 7000 extension is fully supported.
 
 OS-9 (Super-OS/9) on the SuperPET is reported to boot from D80/D82 disk
-images (REL files inside the image). With NODISKEMU.CFG, its loader reads
-from drive 1: give the device a drive 1, e.g. with the same image as
-drive 0 (see "Multiple drives").
+images (REL files inside the image). Its loader, like the Waterloo
+languages ("disk/1."), reads from drive 1. Without NODISKEMU.CFG drive 1
+is the same as drive 0, so this works as it is. With NODISKEMU.CFG give
+the device a drive 1, e.g. with the same image or folder as drive 0
+(see "Multiple drives"); otherwise drive 1 reports 74,DRIVE NOT READY.
 
 ### Issues ###
 
@@ -457,6 +459,9 @@ number of the addressed device, not a partition number:
 | `NAME` (write)          | drive 0                                   |
 | `0:NAME`, `1:NAME`      | drive 0 or drive 1                        |
 | `1:NAME` (single drive) | `74,DRIVE NOT READY`                      |
+
+The same holds for the drive number of `U1`/`U2`, `B-R`/`B-W` and
+`B-A`/`B-F`: drive 1 of a single drive reports `74,DRIVE NOT READY`.
 
 This matches CBM DOS 2 dual drives, so the BASIC 4 commands work as
 expected, e.g. `DIRECTORY D1,U8`, `DLOAD"NAME",D1,U8` or
@@ -1083,6 +1088,9 @@ Block reading and writing is fully supported while a disk image is mounted.
 
 `U1 channel drive track sector` reads a block,
 `U2 channel drive track sector` writes a block
+
+With NODISKEMU.CFG the drive selects drive 0 or drive 1 of the device;
+a drive that is not configured reports `74,DRIVE NOT READY`.
 
 
 ### UI/UJ ###
