@@ -421,7 +421,7 @@ static uint8_t lcd_build_path(uint8_t part, uint32_t clu, char *out) {
   char buf[LCD_PATH_MAX + 1];
   uint8_t pos = LCD_PATH_MAX, depth = 0;
   uint8_t lfn[_MAX_LFN_LENGTH + 1];
-  FATFS *fs = partition[part].fatfs;
+  FATFS *fs = part_fatfs(part);
   DIR dh;
   FILINFO fi;
 
@@ -477,12 +477,22 @@ static char lcd_format_char(uint8_t part) {
    a drive without a mapping shows neither track nor format */
 static uint8_t lcd_dev_part(uint8_t i) {
   uint8_t drive = lcd_dev_drive[i];
+#ifdef CONFIG_MULTIDRIVE
   if (!md_active) return drive;
   return drive < MD_DRIVES ? md_dev[i].slot[drive] : MD_NO_SLOT;
+#else
+  (void)i;
+  return drive;
+#endif
 }
 
 static uint8_t lcd_dev_addr(uint8_t i) {
+#ifdef CONFIG_MULTIDRIVE
   return md_active ? md_dev[i].address : device_address;
+#else
+  (void)i;
+  return device_address;
+#endif
 }
 
 /* one device line (19 columns) */
@@ -665,7 +675,7 @@ static const char PROGMEM lcd_busname[2][4] = { { 'I','E','E','E' }, { 'I','E','
 static bool lcd_path_update(void) {
   bool changed = false;
   for (uint8_t i = 0; i < (md_active ? MD_MAX_DEVICES : 1); i++) {
-    uint8_t part = (md_active && !md_dev[i].address) ? MD_NO_SLOT : lcd_dev_part(i);
+    uint8_t part = (md_active && !lcd_dev_addr(i)) ? MD_NO_SLOT : lcd_dev_part(i);
     if (part >= max_part || partition[part].fop != &fatops) {
       if (lcd_dpath[i].len) { lcd_dpath[i].len = 0; changed = true; }
       continue;
