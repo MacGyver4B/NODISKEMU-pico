@@ -63,7 +63,6 @@ extern md_device_t md_dev[MD_MAX_DEVICES];
 extern uint8_t     md_cur;          /* index of the currently addressed device */
 extern uint8_t     md_drive_given;  /* last parsed name had an explicit drive */
 extern uint8_t     md_drive_req;    /* drive number given in that name       */
-extern uint8_t     md_drive_exact;  /* drive 1 must not fall back to drive 0 */
 extern uint8_t     md_device_lost;  /* md_init: addressed device is gone   */
 extern uint8_t     md_layout_changed; /* md_init: address list changed, cleared by the user */
 
@@ -125,13 +124,12 @@ uint8_t md_browse_select(void);
 /* Bus address of the currently addressed device */
 #define MD_CUR_ADDRESS (md_active ? md_dev[md_cur].address : device_address)
 
-/* Return the partition index of drive 0/1 of the current device.     */
-/* A device without a drive 1 in NODISKEMU.CFG answers "1:" with drive 0, */
-/* as a single-drive petSD+ did: SuperPET software (Waterloo          */
-/* "disk/1.", Super-OS/9) asks for drive 1 and finds the disk of      */
-/* drive 0. md_is_dual() stays false, so "$" and loading without a    */
-/* drive number still only use drive 0 and nothing is listed twice.   */
-/* While md_drive_exact is set (CD, N) there is no such fallback.     */
+/* Return the partition index of drive 0/1 of device dev, MD_NO_SLOT */
+/* if the device has no such drive in NODISKEMU.CFG. Callers report  */
+/* 74,DRIVE NOT READY then, as a CBM dual drive does for a missing   */
+/* drive; there is no fallback from drive 1 to drive 0. Software     */
+/* that asks for drive 1 (Waterloo "disk/1.", Super-OS/9) needs a    */
+/* drive 1 line, e.g. with the same path as drive 0.                 */
 uint8_t md_dev_drive_slot(uint8_t dev, uint8_t drive);
 
 static inline uint8_t md_drive_slot(uint8_t drive) {
